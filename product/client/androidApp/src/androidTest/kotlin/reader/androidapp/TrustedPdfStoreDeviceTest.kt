@@ -9,6 +9,7 @@ import android.widget.TextView
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -90,5 +91,37 @@ class TrustedPdfStoreDeviceTest {
             .orEmpty().any { it.name.startsWith(".pending-") })
         assertFalse(TrustedPdfStore.isTrustedLocalPdfUri(Uri.fromFile(context.filesDir)))
         assertFalse(TrustedPdfStore.isTrustedLocalPdfUri(Uri.parse("content://other.provider/document/1")))
+    }
+
+    @Test fun cleansLateAbandonedCopiesWithoutRemovingPublishedPdf() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = TrustedPdfStore(context)
+        val directory = File(context.filesDir, "trusted-pdf")
+        val bytes = syntheticPdf()
+        val id = store.publish(ByteArrayInputStream(bytes), bytes.size.toLong())
+        var firstPending: File? = null
+        var secondPending: File? = null
+        try {
+            store.cleanupAbandoned()
+            firstPending = File.createTempFile(".pending-", ".tmp", directory)
+            firstPending.writeText("abandoned after first cleanup")
+            store.cleanupAbandoned()
+            assertFalse(firstPending.exists())
+
+            secondPending = File.createTempFile(".pending-", ".tmp", directory)
+            secondPending.writeText("abandoned before next import")
+            val nextId = store.publish(ByteArrayInputStream(bytes), bytes.size.toLong())
+            try {
+                assertFalse(secondPending.exists())
+                assertNotNull(store.open(id))
+                assertNotNull(store.open(nextId))
+            } finally {
+                assertTrue(store.remove(nextId))
+            }
+        } finally {
+            firstPending?.delete()
+            secondPending?.delete()
+            assertTrue(store.remove(id))
+        }
     }
 }

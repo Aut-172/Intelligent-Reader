@@ -20,10 +20,8 @@ internal class TrustedPdfStore(private val context: Context) {
     }
 
     private fun cleanupPendingLocked() {
-        if (cleanedPending) return
         directory.listFiles()?.filter { it.isFile && it.name.startsWith(".pending-") && it.name.endsWith(".tmp") }
             ?.forEach { it.delete() }
-        cleanedPending = true
     }
 
     fun importFromSaf(uri: Uri): String {
@@ -93,7 +91,6 @@ internal class TrustedPdfStore(private val context: Context) {
     companion object {
         private const val MAX_ENTRIES = 20
         private val publishLock = Any()
-        private var cleanedPending = false
         private val ENTRY_ID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
         private val ENTRY_NAME = Regex("${ENTRY_ID.pattern}\\.pdf")
         private val LOCAL_DOCUMENT_AUTHORITIES = setOf(
