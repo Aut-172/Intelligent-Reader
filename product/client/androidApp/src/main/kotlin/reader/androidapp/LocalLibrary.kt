@@ -25,7 +25,7 @@ data class LocalDocument(
 data class LocalNote(val ordinal: Int, val body: String)
 class UserFacingFailure(message: String) : IOException(message)
 
-internal data class ImportTask(val id: String, val title: String, val markdown: Boolean, val error: String?)
+internal data class ImportTask(val id: String, val title: String, val markdown: Boolean, val error: String?, val canRetry: Boolean)
 
 class LocalLibrary internal constructor(
     private val context: Context, databaseName: String, private val storageRoot: File,
@@ -120,7 +120,10 @@ class LocalLibrary internal constructor(
     ).use { cursor ->
         buildList {
             while (cursor.moveToNext()) {
-                add(ImportTask(cursor.getString(0), cursor.getString(1), cursor.getInt(2) != 0, cursor.getString(3)))
+                val id = cursor.getString(0)
+                val error = cursor.getString(3)
+                add(ImportTask(id, cursor.getString(1), cursor.getInt(2) != 0, error,
+                    error != null && canRetryImport(id, error)))
             }
         }
     }
@@ -159,9 +162,16 @@ class LocalLibrary internal constructor(
     }
 
     internal fun retryImport(id: String): Boolean {
+        val error = readableDatabase.rawQuery("SELECT error FROM import_tasks WHERE id = ?", arrayOf(id)).use {
+            if (it.moveToFirst()) it.getString(0) else null
+        } ?: return false
+        if (!canRetryImport(id, error)) return false
         val values = ContentValues().apply { putNull("error") }
-        return writableDatabase.update("import_tasks", values, "id = ? AND error IS NOT NULL", arrayOf(id)) == 1
+        return writableDatabase.update("import_tasks", values, "id = ? AND error = ?", arrayOf(id, error)) == 1
     }
+
+    private fun canRetryImport(id: String, error: String): Boolean = retryableImportError(error) &&
+        snapshot(id).let { it.isFile && it.canRead() }
 
     internal fun discardImport(id: String): Boolean {
         val discarded = writableDatabase.delete("import_tasks", "id = ?", arrayOf(id)) == 1

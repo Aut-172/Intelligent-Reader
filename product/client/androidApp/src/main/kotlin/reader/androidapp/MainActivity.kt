@@ -175,11 +175,14 @@ class MainActivity : Activity() {
             importQueue.removeAllViews()
             tasks.forEach { task ->
                 importQueue.addView(label("${task.title} · ${task.error ?: "等待或正在解析"}"))
-                if (task.error != null) importQueue.addView(button("重试此任务") {
+                if (task.canRetry) importQueue.addView(button("重试此任务") {
                     perform({ if (library.retryImport(task.id)) scheduler.enqueueImport(task.id, replace = true) }) {
                         refreshShelf()
                     }
                 })
+                if (task.error != null && !task.canRetry && retryableImportError(task.error)) {
+                    importQueue.addView(label(MISSING_IMPORT_SNAPSHOT))
+                }
                 importQueue.addView(button(if (task.error == null) "取消此任务" else "丢弃此任务") {
                     perform({
                         val discarded = library.discardImport(task.id)

@@ -33,7 +33,7 @@ class ImportWorker(context: Context, parameters: WorkerParameters) : Worker(cont
     }
 
     private fun retryOrFail(library: LocalLibrary, id: String) =
-        if (runAttemptCount < 2) Result.retry() else fail(library, id, "无法处理本地副本；请重试或重新导入")
+        if (runAttemptCount < 2) Result.retry() else fail(library, id, RETRY_EXHAUSTED_IMPORT)
 
     private fun fail(library: LocalLibrary, id: String, message: String): Result {
         if (isStopped) return Result.retry()

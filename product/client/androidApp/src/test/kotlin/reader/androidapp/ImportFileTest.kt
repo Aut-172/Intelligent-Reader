@@ -13,6 +13,19 @@ class ImportFileTest {
         assertEquals("本地副本丢失或不可读；请丢弃任务并重新导入",
             importProcessingError(FileNotFoundException("private path must not be shown")))
         assertEquals(null, importProcessingError(IOException("temporary failure")))
+        assertEquals("本地副本丢失或不可读；请丢弃任务并重新导入", MISSING_IMPORT_SNAPSHOT)
+        assertEquals("文件超过 10 MiB 限制", OVERSIZED_IMPORT_SNAPSHOT)
+        assertEquals("文件不是有效的 UTF-8 文本", INVALID_UTF8_IMPORT_SNAPSHOT)
+        assertEquals("文件包含二进制内容，无法作为文本导入", BINARY_IMPORT_SNAPSHOT)
+        assertEquals("文件没有可阅读的文本", EMPTY_IMPORT_SNAPSHOT)
+        assertEquals("无法处理本地副本；请重试或重新导入", RETRY_EXHAUSTED_IMPORT)
+        assertEquals(false, retryableImportError(MISSING_IMPORT_SNAPSHOT))
+        assertEquals(false, retryableImportError("文件不是有效的 UTF-8 文本"))
+        assertEquals(false, retryableImportError("文件包含二进制内容，无法作为文本导入"))
+        assertEquals(false, retryableImportError("文件没有可阅读的文本"))
+        assertEquals(false, retryableImportError("文件超过 10 MiB 限制"))
+        assertEquals(true, retryableImportError("Synthetic I/O failure"))
+        assertEquals(true, retryableImportError(RETRY_EXHAUSTED_IMPORT))
     }
 
     @Test fun copiesUpToTheLimitWithoutWritingAnOversizedChunk() {

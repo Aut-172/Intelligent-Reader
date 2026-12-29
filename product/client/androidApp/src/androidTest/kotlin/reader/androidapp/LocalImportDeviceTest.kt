@@ -60,7 +60,9 @@ class LocalImportDeviceTest {
             library.processImport(cancelled) { false }
             assertFalse(File(storageRoot, "documents/$cancelled.txt").exists())
             assertEquals("Synthetic I/O failure", library.importTasks().single().error)
+            assertTrue(library.importTasks().single().canRetry)
             assertTrue(library.retryImport(retry))
+            assertFalse(library.retryImport(retry))
             library.processImport(retry) { false }
             assertEquals(retry, library.documents().single().id)
         }
@@ -87,6 +89,23 @@ class LocalImportDeviceTest {
             val tasks = library.importTasks().associateBy { it.id }
             assertEquals("本地副本丢失或不可读；请丢弃任务并重新导入", tasks[missing]?.error)
             assertEquals("文件不是有效的 UTF-8 文本", tasks[corrupt]?.error)
+            assertFalse(tasks[missing]!!.canRetry)
+            assertFalse(tasks[corrupt]!!.canRetry)
+            assertFalse(library.retryImport(missing))
+            assertFalse(library.retryImport(corrupt))
+            assertEquals(2, library.importTasks().size)
+        }
+    }
+
+    @Test fun failedTaskCannotBeRetriedAfterItsSnapshotDisappears() {
+        library().use { library ->
+            val id = library.stageImport("transient.txt", false) { "text".byteInputStream() }
+            library.failImport(id, "Synthetic I/O failure")
+            assertTrue(library.importTasks().single().canRetry)
+            assertTrue(File(storageRoot, "documents/$id.txt").delete())
+            assertFalse(library.importTasks().single().canRetry)
+            assertFalse(library.retryImport(id))
+            assertEquals("Synthetic I/O failure", library.importTasks().single().error)
         }
     }
 

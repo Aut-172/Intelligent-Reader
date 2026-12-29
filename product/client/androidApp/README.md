@@ -12,6 +12,8 @@
 
 本地副本丢失或不可读时，任务直接显示需丢弃并重新导入的错误，而不是作为暂时 I/O 错误等待重试。其他暂时 I/O 错误和数据库失败仍沿用原有三次尝试策略。
 
+失败任务仅在私有副本仍可读且错误属于暂时失败时显示重试；副本缺失、无效 UTF-8、二进制内容、空文本或超限须丢弃并重新选择文件。旧任务持久化的错误文案仍按原值分类。重试操作会再次核验资格，过期的界面按钮不会清除失败状态或重复入队。
+
 ## 设备验收
 
 仅使用获准的 Android 12+ 测试设备或模拟器。将 `ANDROID_HOME` 设为本机 SDK；从仓库根确认 `adb devices -l` 仅有要验收的设备，然后运行：
@@ -21,7 +23,7 @@ gradle -p product/client -Pandroid :androidApp:assembleDebugAndroidTest
 gradle -p product/client -Pandroid :androidApp:connectedDebugAndroidTest
 ```
 
-设备测试 `LocalImportDeviceTest` 使用分别命名的临时数据库和快照目录，不清理实际文档库。预期 4 项：V1/V2 数据库迁移保留已有资料、取消后迟到执行不发布、失败可重试、重开及重复执行只发布一次。这些用例测试 Android SQLite 和文件，不替代 APK 覆盖安装、系统调度或 SAF 验收。
+设备测试 `LocalImportDeviceTest` 使用分别命名的临时数据库和快照目录，不清理实际文档库。预期 5 项：V1/V2 数据库迁移保留已有资料、取消后迟到执行不发布、暂时失败可重试而不可恢复失败无法重试、副本丢失后不可重试、重开及重复执行只发布一次。这些用例测试 Android SQLite 和文件，不替代 APK 覆盖安装、系统调度或 SAF 验收。
 
 若 `connectedDebugAndroidTest` 在安装阶段被 MagicOS 拦截，可在获准的测试设备上解锁并保持亮屏，从仓库根单独安装缺失的 debug 应用及测试 APK，确认设备端提示，再直接运行 runner，避免 Gradle 重新安装。`$serial` 为 `adb devices -l` 显示的测试设备序列号：
 
