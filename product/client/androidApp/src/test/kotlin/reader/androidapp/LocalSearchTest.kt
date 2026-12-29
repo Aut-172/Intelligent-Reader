@@ -16,4 +16,12 @@ class LocalSearchTest {
         assertTrue(LocalSearch.find(blocks, "   ").isEmpty())
         assertEquals(2, LocalSearch.find(blocks, "match", 2).size)
     }
+
+    @Test fun excerptKeepsSupplementaryCharactersAtBothBoundaries() {
+        val left = "🗂${"前".repeat(35)}"
+        val right = "${"后".repeat(63)}📖"
+        val block = SearchBlock(8, "序${left}证据${right}尾")
+
+        assertEquals(listOf(SearchHit(8, "${left}证据$right")), LocalSearch.find(listOf(block), "证据"))
+    }
 }

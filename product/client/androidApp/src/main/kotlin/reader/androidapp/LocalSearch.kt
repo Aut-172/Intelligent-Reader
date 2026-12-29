@@ -10,10 +10,15 @@ object LocalSearch {
         return blocks.asSequence().mapNotNull { block ->
             val at = block.text.indexOf(needle, ignoreCase = true)
             if (at < 0) null else {
-                val start = (at - 36).coerceAtLeast(0)
-                val end = (at + needle.length + 64).coerceAtMost(block.text.length)
+                var start = (at - 36).coerceAtLeast(0)
+                var end = (at + needle.length + 64).coerceAtMost(block.text.length)
+                if (block.text.splitsSurrogatePairAt(start)) start--
+                if (block.text.splitsSurrogatePairAt(end)) end++
                 SearchHit(block.ordinal, block.text.substring(start, end).replace('\n', ' '))
             }
         }.take(limit).toList()
     }
 }
+
+private fun String.splitsSurrogatePairAt(offset: Int): Boolean =
+    offset > 0 && offset < length && this[offset - 1].isHighSurrogate() && this[offset].isLowSurrogate()

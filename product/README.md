@@ -81,7 +81,7 @@ Windows 收到 `503 SYNC_UNAVAILABLE` 时，不把操作标成冲突，不改游
 gradle -p product/client -Pandroid :androidApp:testDebugUnitTest :androidApp:assembleDebug
 ```
 
-Android 单元测试与 debug APK 编译已在本机验证，产物位于 `client/androidApp/build/outputs/apk/debug/androidApp-debug.apk`。SQLite V3 保存导入任务，WorkManager 处理已复制到本机的文本。未在设备上安装；Android 12+ 的 SAF 授权、持久笔记、续读、任务恢复、签名 release 和升级仍待设备验收。[Android 模块说明](client/androidApp/README.md)
+Android 单元测试与 debug APK 编译已在本机验证，产物位于 `client/androidApp/build/outputs/apk/debug/androidApp-debug.apk`。SQLite V3 保存导入任务，WorkManager 处理已复制到本机的文本。API 34 模拟器和荣耀 60 真机已验证合成数据的 SQLite 迁移、SAF 导入/导出、强停重开和同签名 debug APK 覆盖升级；最近一轮检索修复仅在本机与模拟器回归。低存储、硬断电、其他设备及 release 签名与升级仍待验证。[Android 模块说明](client/androidApp/README.md)
 
 ## 一期后续验收门槛
 
