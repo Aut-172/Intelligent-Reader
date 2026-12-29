@@ -211,6 +211,72 @@ class ProgressSyncTest {
         }
     }
 
+    @Test fun replaysAnUnconfirmedHttpPushWithoutSkippingUnseenPullChanges() {
+        val library = LocalLibrary(database)
+        val document = library.import(root.resolve("doc.txt").apply { writeText("First\n\nSecond") })
+        assertTrue(library.processNext())
+        library.savePosition(document.id, document.version, 0)
+        val session = UUID.randomUUID()
+        val otherNote = UUID.randomUUID()
+        val pushes = ConcurrentLinkedQueue<Pair<String, String>>()
+        val pullQueries = ConcurrentLinkedQueue<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/v1/") { exchange ->
+            exchange.use {
+                val response = when (exchange.requestURI.path) {
+                    "/api/v1/session/current" -> """{"sessionId":"$session","deviceId":"$device"}"""
+                    "/api/v1/sync/push" -> {
+                        val id = exchange.requestHeaders.getFirst("Idempotency-Key")
+                        pushes += id to exchange.requestBody.readAllBytes().decodeToString()
+                        val operation = if (pushes.size == 1) UUID.randomUUID().toString() else id
+                        """{"operationResults":[{"operationId":"$operation","revision":3}],
+                            "confirmedRevision":3,"nextCursor":"push-ack"}"""
+                    }
+                    "/api/v1/sync/pull" -> {
+                        pullQueries += exchange.requestURI.rawQuery
+                        if (pullQueries.size == 1) {
+                            """{"syncEpoch":1,"serverRevision":1,"nextCursor":"pull-1","changes":[]}"""
+                        } else {
+                            """{"syncEpoch":1,"serverRevision":3,"nextCursor":"pull-3","changes":[
+                                {"revision":2,"entityType":"SHORT_NOTE","entityId":"$otherNote","deleted":false,
+                                 "payload":{"documentVersionHash":"${document.version}","text":"Synthetic note"}},
+                                {"revision":3,"entityType":"READING_PROGRESS","entityId":"${progressEntity(document.version)}",
+                                 "deleted":false,"payload":{"documentVersionHash":"${document.version}","progressPercent":50}}]}"""
+                        }
+                    }
+                    else -> error("Unexpected sync request")
+                }.encodeToByteArray()
+                exchange.sendResponseHeaders(200, response.size.toLong())
+                exchange.responseBody.use { it.write(response) }
+            }
+        }
+        server.start()
+        try {
+            fun open(): ProgressSync {
+                val remote = ProgressHttp(URI("http://127.0.0.1:${server.address.port}"), "t".repeat(43), session, device)
+                return ProgressSync(database, remote.scope, device, remote)
+            }
+            val initial = open()
+            initial.pull()
+            val queued = initial.queue(document.id, 0)
+            assertEquals("SYNC_INVALID_RESPONSE", assertFailsWith<IllegalStateException> { initial.push(queued.id) }.message)
+            val restarted = open()
+            assertEquals(queued, restarted.outbox().single())
+            assertTrue(restarted.observed().isEmpty())
+            val confirmed = restarted.push(queued.id)
+            assertEquals("ACKED", confirmed.status)
+            assertEquals(3L, confirmed.confirmed)
+            assertEquals(confirmed, restarted.push(queued.id))
+            assertEquals(listOf(queued.id, queued.id), pushes.map { it.first })
+            assertEquals(1, pushes.map { it.second }.distinct().size)
+            assertEquals(listOf(2L, 3L), restarted.pull().revisions)
+            assertEquals(listOf("limit=100", "limit=100&cursor=pull-1"), pullQueries.toList())
+            assertEquals(50, restarted.observed().single().percent)
+        } finally {
+            server.stop(0)
+        }
+    }
+
     @Test fun rebasesThroughPagesIncludingNonProgressChangesAndKeepsLocalState() {
         val library = LocalLibrary(database)
         val document = library.import(root.resolve("doc.txt").apply { writeText("First\n\nSecond") })
