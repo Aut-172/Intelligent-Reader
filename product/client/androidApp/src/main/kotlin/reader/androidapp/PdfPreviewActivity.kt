@@ -6,8 +6,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.text.InputType
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -20,6 +22,8 @@ class PdfPreviewActivity : Activity() {
     private lateinit var image: ImageView
     private lateinit var previous: Button
     private lateinit var next: Button
+    private lateinit var pageInput: EditText
+    private lateinit var goToPage: Button
     private lateinit var choose: Button
     private lateinit var importButton: Button
     private lateinit var savedList: LinearLayout
@@ -64,6 +68,27 @@ class PdfPreviewActivity : Activity() {
         next = Button(this).apply { text = "下一页"; setOnClickListener { show(page + 1) } }
         content.addView(previous)
         content.addView(next)
+        val pageRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        pageInput = EditText(this).apply {
+            hint = "页码"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true)
+        }
+        pageRow.addView(pageInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        goToPage = Button(this).apply {
+            text = "跳转到页"
+            setOnClickListener {
+                if (!isNavigationAvailable()) return@setOnClickListener
+                val index = pdfPageIndex(pageInput.text.toString(), pageCount)
+                if (index == null) {
+                    message.text = "请输入 1–$pageCount 的页码；当前页未改变"
+                } else {
+                    show(index)
+                }
+            }
+        }
+        pageRow.addView(goToPage)
+        content.addView(pageRow)
         image = ImageView(this).apply { adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER }
         content.addView(image, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         setContentView(ScrollView(this).apply { addView(content) })
@@ -194,6 +219,8 @@ class PdfPreviewActivity : Activity() {
         clearImage()
         previous.isEnabled = false
         next.isEnabled = false
+        pageInput.isEnabled = false
+        goToPage.isEnabled = false
         message.text = "正在本机渲染第 ${index + 1} 页…"
         worker.execute {
             val result = try {
@@ -240,8 +267,13 @@ class PdfPreviewActivity : Activity() {
         choose.isEnabled = !importing
         previous.isEnabled = !importing && pageCount > 0 && page > 0
         next.isEnabled = !importing && pageCount > 0 && page + 1 < pageCount
+        goToPage.isEnabled = isNavigationAvailable()
+        pageInput.isEnabled = isNavigationAvailable()
+        pageInput.hint = if (pageCount > 0) "页码（1–$pageCount）" else "页码"
         importButton.isEnabled = !importing && selected != null && savedId == null && pageCount > 0
     }
+
+    private fun isNavigationAvailable(): Boolean = !importing && selected != null && pageCount > 0 && requestedPage == null
 
     private fun clearImage() {
         image.setImageDrawable(null)
@@ -270,3 +302,6 @@ class PdfPreviewActivity : Activity() {
 
 internal fun restoredPdfPage(savedPage: Int?, storedPage: Int): Int =
     (savedPage ?: storedPage).takeIf { it in 0 until PdfPagePreview.MAX_PAGES } ?: 0
+
+internal fun pdfPageIndex(input: String, pageCount: Int): Int? =
+    input.trim().toIntOrNull()?.takeIf { it in 1..pageCount }?.minus(1)
