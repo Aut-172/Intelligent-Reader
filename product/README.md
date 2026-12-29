@@ -83,6 +83,10 @@ gradle -p product/client -Pandroid :androidApp:testDebugUnitTest :androidApp:ass
 
 Android 单元测试与 debug APK 编译已在本机验证，产物位于 `client/androidApp/build/outputs/apk/debug/androidApp-debug.apk`。SQLite V3 保存导入任务，WorkManager 处理已复制到本机的文本。API 34 模拟器和荣耀 60 真机已验证合成数据的 SQLite 迁移、SAF 导入/导出、强停重开和同签名 debug APK 覆盖升级；最近一轮检索修复仅在本机与模拟器回归。低存储、硬断电、其他设备及 release 签名与升级仍待验证。[Android 模块说明](client/androidApp/README.md)
 
+## 持续集成
+
+GitHub Actions 的 [Product CI](../.github/workflows/ci.yml) 在 `main` 的推送和拉取请求中并行运行服务端 Maven `verify`、Windows 与共享核心 Gradle 测试及分发构建、Android 单测/lint/应用与测试 APK 构建。CI 不连接设备、调用真实模型或部署；自动构建测试 APK 不等于通过设备验收。
+
 ## 一期后续验收门槛
 
 1. **文档与检索**：评估 Android PDF/OCR、Windows OCR 金标、定位坐标、向量与混合检索；使用构件 47 的金标样本与资源门槛。当前 Windows OCR 只用于补足无文本 PDF 页面，不提供 PDF 图形阅读界面；Android 只有文本搜索。
