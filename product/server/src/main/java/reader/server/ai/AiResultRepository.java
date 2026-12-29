@@ -38,12 +38,13 @@ public class AiResultRepository {
 
     public boolean start(UUID id) {
         return jdbc.update("UPDATE ai_request.query_result SET status = 'running', result_version = 2 "
-                + "WHERE query_id = ? AND status = 'pending'", id) == 1;
+                + "WHERE query_id = ? AND status = 'pending' AND expires_at > CURRENT_TIMESTAMP", id) == 1;
     }
 
     public void complete(UUID id, String answerJson) {
         jdbc.update("UPDATE ai_request.query_result SET status = 'completed', answer_json = CAST(? AS jsonb), "
-                + "result_version = 3 WHERE query_id = ? AND status = 'running'", answerJson, id);
+                + "result_version = 3 WHERE query_id = ? AND status = 'running' "
+                + "AND expires_at > CURRENT_TIMESTAMP", answerJson, id);
     }
 
     public void fail(UUID id, String errorClass) {

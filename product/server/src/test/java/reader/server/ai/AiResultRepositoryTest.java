@@ -96,6 +96,72 @@ class AiResultRepositoryTest {
     }
 
     @Test
+    void doesNotStartAnAlreadyExpiredQueuedQuery() {
+        UUID id = UUID.randomUUID();
+        assertTrue(repository.insert(id, "account-a", "key-" + id, "req-expired", new byte[32],
+                Instant.now().minusSeconds(30)));
+
+        assertFalse(repository.start(id));
+        assertEquals("pending", repository.get("account-a", id).status());
+        assertEquals(1, repository.get("account-a", id).version());
+    }
+
+    @Test
+    void doesNotPersistAnInFlightAnswerAfterExpiry() throws Exception {
+        assertLateAnswerNotStored(false);
+    }
+
+    @Test
+    void cleanupCannotBeUndoneByAnInFlightAnswer() throws Exception {
+        assertLateAnswerNotStored(true);
+    }
+
+    private static void assertLateAnswerNotStored(boolean cleanupBeforeCompletion) throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch completed = new CountDownLatch(1);
+        AiResultRepository observedRepository = new AiResultRepository(jdbc) {
+            @Override
+            public void complete(UUID id, String answerJson) {
+                try {
+                    super.complete(id, answerJson);
+                } finally {
+                    completed.countDown();
+                }
+            }
+        };
+        ModelAdapter adapter = request -> {
+            started.countDown();
+            try {
+                if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("adapter timed out");
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(exception);
+            }
+            return Map.of("answer", "late synthetic answer");
+        };
+        AiQueryService service = new AiQueryService(observedRepository, adapter, new ObjectMapper(), true);
+        String account = "expiry-" + UUID.randomUUID();
+        try {
+            UUID id = submit(service, account, "expiring-running");
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            assertEquals(1, jdbc.update("UPDATE ai_request.query_result "
+                    + "SET expires_at = CURRENT_TIMESTAMP - INTERVAL '1 second' WHERE query_id = ?", id));
+            if (cleanupBeforeCompletion) service.clearExpiredAnswers();
+
+            release.countDown();
+            assertTrue(completed.await(5, TimeUnit.SECONDS));
+            AiResultRepository.QueryRow row = repository.get(account, id);
+            assertEquals("running", row.status());
+            assertEquals(2, row.version());
+            assertNull(row.answerJson());
+        } finally {
+            release.countDown();
+            service.stop();
+        }
+    }
+
+    @Test
     void cancellationFreesTheQueueAndSignalsRunningGenerationWithoutStoringALateAnswer() throws Exception {
         String account = "cancel-" + UUID.randomUUID();
         var started = new CountDownLatch(2);
