@@ -9,7 +9,7 @@ import com.fasterxml.jackson.databind.ObjectReader;
 import java.io.IOException;
 
 final class PilotResponsesCodec {
-    private static final int MAX_RESPONSE_BYTES = 64 * 1024;
+    static final int MAX_RESPONSE_BYTES = 64 * 1024;
     private final ObjectMapper mapper;
     private final ObjectReader reader;
 

@@ -15,6 +15,9 @@ final class SyntheticPilot {
             "citationRefs":{"type":"array","items":{"type":"string"}}},
             "required":["answer","citationRefs"],"additionalProperties":false}
             """;
+    private static final Request LANTERN_REQUEST = new Request(MODEL, INSTRUCTIONS,
+            "How many test lanterns were counted?", List.of(new Excerpt("e1", "The fictional test team counted five lanterns.")),
+            ANSWER_SCHEMA, SyntheticPilotBudget.MAX_OUTPUT_TOKENS, false, false, List.of());
 
     private final SyntheticPilotBudget budget;
     private final InputTokenCounter counter;
@@ -28,11 +31,13 @@ final class SyntheticPilot {
 
     Preview preview(Sample sample) {
         Request request = switch (sample) {
-            case LANTERN_TEST -> new Request(MODEL, INSTRUCTIONS, "How many test lanterns were counted?",
-                    List.of(new Excerpt("e1", "The fictional test team counted five lanterns.")), ANSWER_SCHEMA,
-                    SyntheticPilotBudget.MAX_OUTPUT_TOKENS, false, false, List.of());
+            case LANTERN_TEST -> LANTERN_REQUEST;
         };
         return new Preview(UUID.randomUUID(), request);
+    }
+
+    static boolean isApprovedSample(Request request) {
+        return LANTERN_REQUEST.equals(request);
     }
 
     Result run(Preview preview, UUID confirmedAttempt) {
