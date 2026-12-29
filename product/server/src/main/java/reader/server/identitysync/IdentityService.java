@@ -115,6 +115,15 @@ public class IdentityService {
                 UUID.class, Secrets.hash(bearer));
     }
 
+    public SyncContract.CurrentSession current(String bearer) {
+        var sessions = jdbc.query("SELECT id,device_id FROM identity_sync.device_session " +
+                        "WHERE access_hash=? AND NOT revoked AND access_expires_at > now()",
+                (rows, index) -> new SyncContract.CurrentSession(rows.getObject(1, UUID.class), rows.getObject(2, UUID.class)),
+                Secrets.hash(bearer));
+        if (sessions.isEmpty()) throw new SyncFailure("AUTH_REQUIRED", HttpStatus.UNAUTHORIZED);
+        return sessions.getFirst();
+    }
+
     public UUID deviceId(String bearer) {
         return jdbc.queryForObject("SELECT device_id FROM identity_sync.device_session WHERE access_hash=? AND NOT revoked AND access_expires_at > now()",
                 UUID.class, Secrets.hash(bearer));

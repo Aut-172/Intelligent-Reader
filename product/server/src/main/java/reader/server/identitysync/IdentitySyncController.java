@@ -31,6 +31,11 @@ public class IdentitySyncController {
         return identities.refresh(request);
     }
 
+    @GetMapping("/session/current")
+    public SyncContract.CurrentSession current(@RequestHeader("Authorization") String authorization) {
+        return identities.current(authorization.substring(7));
+    }
+
     @PostMapping("/session/revoke-device")
     public java.util.Map<String, Long> revoke(@RequestBody SyncContract.Revoke request,
             @RequestHeader("Idempotency-Key") String key, Principal principal) {

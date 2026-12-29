@@ -83,6 +83,12 @@ class TaskRepositoryTest {
         assertThat(login.getStatusCode()).isEqualTo(HttpStatus.OK);
         String bearer = login.getBody().path("accessToken").asText();
         assertThat(bearer).hasSize(43);
+        var current = json(HttpMethod.GET, "/api/v1/session/current", bearer, null, null);
+        assertThat(current.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(current.getBody().path("sessionId").asText()).isEqualTo(login.getBody().path("sessionId").asText());
+        assertThat(current.getBody().path("deviceId").asText()).isEqualTo(device.toString());
+        assertThat(json(HttpMethod.GET, "/api/v1/session/current", null, null, null).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
 
         String version = "a".repeat(64);
         String push = """

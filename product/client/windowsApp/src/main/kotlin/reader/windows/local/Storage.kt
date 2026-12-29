@@ -12,13 +12,13 @@ internal class Storage(private val path: Path) {
         Files.createDirectories(path.toAbsolutePath().parent)
         write { db ->
             val current = db.rows("PRAGMA user_version") { getInt(1) }.single()
-            when (current) {
-                0 -> {
-                    db.createStatement().use { statement -> schema.forEach(statement::execute) }
-                    db.execute("PRAGMA user_version = 1")
+            check(current in 0..2) { "Unsupported local database version: $current" }
+            db.createStatement().use { statement ->
+                if (current == 0) schema.forEach(statement::execute)
+                if (current < 2) {
+                    progressSyncSchema.forEach(statement::execute)
+                    statement.execute("PRAGMA user_version = 2")
                 }
-                1 -> Unit
-                else -> error("Unsupported local database version: $current")
             }
         }
     }
@@ -75,6 +75,23 @@ internal class Storage(private val path: Path) {
                 FOREIGN KEY (document_id, version_hash) REFERENCES version(document_id, hash),
                 FOREIGN KEY (version_hash, ordinal) REFERENCES content_block(version_hash, ordinal)
             )"""
+        )
+        val progressSyncSchema = listOf(
+            """CREATE TABLE progress_checkpoint (
+                scope TEXT PRIMARY KEY, epoch INTEGER NOT NULL, server_revision INTEGER NOT NULL, cursor TEXT NOT NULL
+            )""",
+            """CREATE TABLE remote_progress (
+                scope TEXT NOT NULL, entity_id TEXT NOT NULL, revision INTEGER NOT NULL,
+                version_hash TEXT, percent INTEGER CHECK (percent BETWEEN 0 AND 100), deleted INTEGER NOT NULL,
+                PRIMARY KEY (scope, entity_id)
+            )""",
+            """CREATE TABLE progress_outbox (
+                id TEXT PRIMARY KEY, scope TEXT NOT NULL, document_id TEXT NOT NULL, version_hash TEXT NOT NULL,
+                entity_id TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('QUEUED','BLOCKED','ACKED','DISCARDED')),
+                body TEXT NOT NULL, error_code TEXT, confirmed_revision INTEGER
+            )""",
+            """CREATE UNIQUE INDEX active_progress_operation ON progress_outbox (scope, entity_id)
+                WHERE status IN ('QUEUED','BLOCKED')"""
         )
     }
 }

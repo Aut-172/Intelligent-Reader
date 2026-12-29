@@ -1,0 +1,146 @@
+package reader.windows.sync
+
+import com.fasterxml.jackson.databind.ObjectMapper
+import reader.windows.local.Storage
+import reader.windows.local.execute
+import reader.windows.local.rows
+import java.nio.file.Path
+import java.sql.Connection
+import java.time.Clock
+import java.time.Instant
+import java.util.UUID
+
+internal data class Checkpoint(val epoch: Long, val revision: Long, val cursor: String)
+internal data class RemoteProgress(val entityId: String, val revision: Long, val version: String?, val percent: Int?, val deleted: Boolean)
+internal data class ProgressBatch(val checkpoint: Checkpoint, val changes: List<RemoteProgress>)
+internal data class OutboxItem(val id: String, val document: String, val version: String, val entity: String,
+                               val status: String, val body: String, val error: String?, val confirmed: Long?)
+internal data class OutboxSummary(val id: String, val version: String, val status: String, val error: String?, val confirmed: Long?)
+internal class SyncRejected(val code: String, val conflict: Boolean) : IllegalStateException(code)
+
+internal interface ProgressRemote {
+    fun validateSession()
+    fun pull(cursor: String?): ProgressBatch
+    fun push(id: String, body: String): Long
+}
+
+internal class ProgressSync(database: Path, private val scope: String, private val device: UUID,
+                            private val remote: ProgressRemote, private val clock: Clock = Clock.systemUTC()) {
+    private val storage = Storage(database)
+    private val mapper = ObjectMapper()
+
+    fun queue(documentId: String, expectedEntityRevision: Long): OutboxSummary = storage.write { database ->
+        val checkpoint = requireNotNull(checkpoint(database)) { "SYNC_PULL_FIRST" }
+        val reading = database.rows("""SELECT document.current_hash, reading_state.ordinal,
+            (SELECT count(*) FROM content_block WHERE version_hash=document.current_hash)
+            FROM document JOIN reading_state ON reading_state.document_id=document.id
+                AND reading_state.version_hash=document.current_hash WHERE document.id=?""", documentId) {
+            Triple(getString(1), getInt(2), getInt(3))
+        }.singleOrNull() ?: throw IllegalArgumentException("CURRENT_READING_POSITION_REQUIRED")
+        val (version, ordinal, total) = reading
+        val entity = progressEntity(version)
+        val known = database.rows("SELECT revision FROM remote_progress WHERE scope=? AND entity_id=?", scope, entity) {
+            getLong(1)
+        }.singleOrNull() ?: 0L
+        require(expectedEntityRevision == known) { "SYNC_REMOTE_REVISION_CHANGED" }
+        require(database.rows("SELECT id FROM progress_outbox WHERE scope=? AND entity_id=? AND status IN ('QUEUED','BLOCKED')",
+            scope, entity) { getString(1) }.isEmpty()) { "SYNC_OPERATION_ALREADY_ACTIVE" }
+        val id = UUID.randomUUID().toString()
+        val body = mapper.writeValueAsString(linkedMapOf(
+            "deviceId" to device.toString(), "syncEpoch" to checkpoint.epoch, "baseRevision" to checkpoint.revision,
+            "operations" to listOf(linkedMapOf(
+                "operationId" to id, "entityType" to "READING_PROGRESS", "entityId" to entity,
+                "operationType" to "UPSERT", "baseRevision" to known, "syncEpoch" to checkpoint.epoch,
+                "payloadSchemaVersion" to 1, "payload" to linkedMapOf("documentVersionHash" to version,
+                    "progressPercent" to (((ordinal + 1L) * 100 / total).toInt())), "clientCreatedAt" to Instant.now(clock).toString()
+            ))
+        ))
+        database.execute("""INSERT INTO progress_outbox (id,scope,document_id,version_hash,entity_id,status,body)
+            VALUES (?,?,?,?,?,'QUEUED',?)""", id, scope, documentId, version, entity, body)
+        OutboxSummary(id, version, "QUEUED", null, null)
+    }
+
+    fun pull(): ProgressBatch {
+        val previous = storage.read(::checkpoint)
+        remote.validateSession()
+        val batch = remote.pull(previous?.cursor)
+        val next = batch.checkpoint
+        check(previous == null || (previous.epoch == next.epoch && previous.revision <= next.revision)) { "SYNC_REBASE_REQUIRED" }
+        storage.write { database ->
+            check(checkpoint(database) == previous) { "SYNC_CHECKPOINT_MOVED" }
+            batch.changes.forEach { saveRemote(database, it) }
+            database.execute("""INSERT INTO progress_checkpoint(scope,epoch,server_revision,cursor) VALUES(?,?,?,?)
+                ON CONFLICT(scope) DO UPDATE SET epoch=excluded.epoch,server_revision=excluded.server_revision,cursor=excluded.cursor""",
+                scope, next.epoch, next.revision, next.cursor)
+        }
+        return batch
+    }
+
+    fun push(id: String): OutboxSummary {
+        val pending = storage.read { database ->
+            val item = find(database, id)
+            if (item.status != "QUEUED") return@read item
+            val latest = database.rows("SELECT current_hash FROM document WHERE id=?", item.document) { getString(1) }.singleOrNull()
+            require(item.version == latest) { "SYNC_LOCAL_VERSION_CHANGED" }
+            item
+        }
+        if (pending.status != "QUEUED") return summary(pending)
+        remote.validateSession()
+        val confirmed = try {
+            remote.push(pending.id, pending.body)
+        } catch (rejected: SyncRejected) {
+            if (!rejected.conflict) throw rejected
+            return storage.write { database ->
+                database.execute("""UPDATE progress_outbox SET status='BLOCKED',error_code=?
+                    WHERE id=? AND scope=? AND status='QUEUED'""", rejected.code, id, scope)
+                summary(find(database, id))
+            }
+        }
+        val percent = mapper.readTree(pending.body).at("/operations/0/payload/progressPercent").intValue()
+        return storage.write { database ->
+            saveRemote(database, RemoteProgress(pending.entity, confirmed, pending.version, percent, false))
+            database.execute("""UPDATE progress_outbox SET status='ACKED',confirmed_revision=?,error_code=NULL
+                WHERE id=? AND scope=? AND status<>'ACKED'""", confirmed, id, scope)
+            summary(find(database, id))
+        }
+    }
+
+    fun discard(id: String): OutboxSummary = storage.write { database ->
+        database.execute("UPDATE progress_outbox SET status='DISCARDED' WHERE id=? AND scope=? AND status IN ('QUEUED','BLOCKED')", id, scope)
+        summary(find(database, id))
+    }
+
+    fun outbox(): List<OutboxSummary> = storage.read { database ->
+        database.rows("$SELECT_OUTBOX WHERE scope=? ORDER BY rowid", scope, map = ::item).map(::summary)
+    }
+
+    fun observed(): List<RemoteProgress> = storage.read { database ->
+        database.rows("SELECT entity_id,revision,version_hash,percent,deleted FROM remote_progress WHERE scope=? ORDER BY revision", scope) {
+            RemoteProgress(getString(1), getLong(2), getString(3), getObject(4) as? Int, getBoolean(5))
+        }
+    }
+
+    private fun checkpoint(database: Connection) = database.rows("SELECT epoch,server_revision,cursor FROM progress_checkpoint WHERE scope=?", scope) {
+        Checkpoint(getLong(1), getLong(2), getString(3))
+    }.singleOrNull()
+
+    private fun find(database: Connection, id: String) = requireNotNull(database.rows("$SELECT_OUTBOX WHERE scope=? AND id=?", scope, id,
+        map = ::item).singleOrNull()) { "SYNC_OPERATION_NOT_FOUND" }
+
+    private fun saveRemote(database: Connection, progress: RemoteProgress) {
+        database.execute("""INSERT INTO remote_progress(scope,entity_id,revision,version_hash,percent,deleted) VALUES(?,?,?,?,?,?)
+            ON CONFLICT(scope,entity_id) DO UPDATE SET revision=excluded.revision,
+              version_hash=COALESCE(excluded.version_hash,remote_progress.version_hash),percent=excluded.percent,deleted=excluded.deleted
+            WHERE excluded.revision > remote_progress.revision""", scope, progress.entityId, progress.revision, progress.version,
+            progress.percent, progress.deleted)
+    }
+
+    private companion object {
+        const val SELECT_OUTBOX = "SELECT id,document_id,version_hash,entity_id,status,body,error_code,confirmed_revision FROM progress_outbox"
+        fun item(row: java.sql.ResultSet) = OutboxItem(row.getString(1), row.getString(2), row.getString(3), row.getString(4),
+            row.getString(5), row.getString(6), row.getString(7), (row.getObject(8) as? Number)?.toLong())
+        fun summary(item: OutboxItem) = OutboxSummary(item.id, item.version, item.status, item.error, item.confirmed)
+    }
+}
+
+internal fun progressEntity(version: String): String = UUID.nameUUIDFromBytes("reader-progress-v1:$version".encodeToByteArray()).toString()

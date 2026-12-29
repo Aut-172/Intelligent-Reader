@@ -3,6 +3,7 @@ package reader.windows
 import reader.windows.ai.DemoRag
 import reader.windows.ai.Gateway
 import reader.windows.local.LocalLibrary
+import reader.windows.sync.runSync
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
@@ -24,6 +25,8 @@ fun main(args: Array<String>) {
             |export <document-id> <new-file>  export notes as Markdown
             |ask <document-id> <search-phrase> <question>  preview and confirm demo AI evidence
             |gui                          open the Windows desktop reader
+            |sync pull|status            inspect remote progress without changing local reading positions
+            |sync queue <document-id> <expected-remote-revision> | sync push|discard <operation-id>
             |""".trimMargin())
         return
     }
@@ -56,6 +59,10 @@ fun main(args: Array<String>) {
 }
 
 private fun runCommand(args: Array<String>) {
+    if (args[0] == "sync") {
+        runSync(args, databasePath())
+        return
+    }
     val library = LocalLibrary(databasePath())
     fun arg(index: Int) = requireNotNull(args.getOrNull(index)) { "INVALID_ARGUMENTS (see help)" }
     fun length(vararg values: Int) = require(args.size in values) { "INVALID_ARGUMENTS (see help)" }

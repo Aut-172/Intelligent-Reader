@@ -16,6 +16,7 @@ public final class SyncContract {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Revoke(UUID targetDeviceId) {}
     public record Tokens(String accessToken, String refreshToken, UUID sessionId, Instant expiresAt) {}
+    public record CurrentSession(UUID sessionId, UUID deviceId) {}
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Operation(UUID operationId, String entityType, UUID entityId, String operationType,
                             Long baseRevision, Long syncEpoch, Integer payloadSchemaVersion,
