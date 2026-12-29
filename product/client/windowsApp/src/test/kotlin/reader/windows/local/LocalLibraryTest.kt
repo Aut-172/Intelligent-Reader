@@ -1,0 +1,72 @@
+package reader.windows.local
+
+import org.apache.pdfbox.pdmodel.PDDocument
+import org.apache.pdfbox.pdmodel.PDPage
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import java.nio.file.Path
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import kotlin.io.path.writeBytes
+import kotlin.io.path.writeText
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class LocalLibraryTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val root: Path get() = folder.root.toPath()
+    private val database: Path get() = root.resolve("reader.db")
+
+    @Test fun importsPersistentlyIndexesChineseAndKeepsVersionedNotes() {
+        val file = root.resolve("reader.md").apply { writeText("# Chapter\n智能阅读器适用于读者\n\nA local-first reader") }
+        val first = LocalLibrary(database).import(file)
+        val library = LocalLibrary(database)
+        assertEquals(first, library.import(file))
+        assertEquals(1, library.tasks().size)
+        assertTrue(library.processNext())
+        assertFalse(library.processNext())
+        assertEquals("Chapter", library.search("阅读器", first.id).single().block.heading)
+        assertTrue(library.search("阅读器", "missing").isEmpty())
+        assertTrue(library.search("\" OR * -()", first.id).isEmpty())
+        library.savePosition(first.id, first.version, 0)
+        val note = library.saveNote(first.id, first.version, 0, "My reading note")
+        file.writeText("A new version")
+        val second = library.import(file, first.id)
+        assertTrue(second.version != first.version)
+        assertTrue(library.search("阅读器").isEmpty())
+        assertEquals(note.copy(stale = true), library.notes(first.id).single())
+        assertEquals(Position(first.version, 0, true), library.position(first.id))
+        assertFailsWith<IllegalArgumentException> { library.saveNote(first.id, first.version, 0, "Stale") }
+        assertTrue(library.processNext())
+        assertEquals(second.version, library.search("new version").single().version)
+    }
+
+    @Test fun resumesExpiredClaimAndDoesNotRetryMalformedText() {
+        val now = Instant.parse("2026-10-01T00:00:00Z")
+        val library = LocalLibrary(database, Clock.fixed(now, ZoneOffset.UTC))
+        val invalid = root.resolve("invalid.txt").apply { writeBytes(byteArrayOf(0xc3.toByte(), 0x28)) }
+        library.import(invalid)
+        Storage(database).write { db ->
+            db.execute("UPDATE task SET status='RUNNING', attempts=1, owner='dead', lease_until=?", now.minusSeconds(1).toEpochMilli())
+        }
+        assertTrue(library.processNext())
+        assertFalse(library.processNext())
+        assertEquals("INVALID_UTF8", library.tasks().single().failure)
+        assertEquals(2, library.tasks().single().attempts)
+        assertEquals("FAILED", library.documents().single().status)
+    }
+
+    @Test fun blankPdfExplicitlyRequiresOcr() {
+        val file = root.resolve("scan.pdf")
+        PDDocument().use { pdf -> pdf.addPage(PDPage()); pdf.save(file.toFile()) }
+        val library = LocalLibrary(database)
+        val document = library.import(file)
+        assertTrue(library.processNext())
+        assertEquals("OCR_REQUIRED", library.documents().single().degradation)
+        assertTrue(library.blocks(document.id).isEmpty())
+    }
+}

@@ -1,0 +1,84 @@
+package reader.windows
+
+import reader.windows.local.LocalLibrary
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption.CREATE_NEW
+import java.nio.file.StandardOpenOption.WRITE
+import kotlin.system.exitProcess
+
+fun main(args: Array<String>) {
+    if (args.isEmpty() || args[0] == "help") {
+        println("""Intelligent Reader (Windows)
+            |import <file> [document-id]    import, or explicitly register a new version
+            |process                      process persisted tasks
+            |tasks | list                  inspect local state
+            |read <document-id>            read page/section blocks
+            |search <phrase> [document-id] full-text search, optionally scoped to a document
+            |note <document-id> <version> <block> <text>
+            |notes <document-id>
+            |position <document-id> [<version> <block>]
+            |export <document-id> <new-file>  export notes as Markdown
+            |""".trimMargin())
+        return
+    }
+    try {
+        runCommand(args)
+    } catch (failure: IllegalArgumentException) {
+        System.err.println(failure.message ?: "INVALID_ARGUMENTS")
+        exitProcess(2)
+    } catch (_: java.nio.file.FileAlreadyExistsException) {
+        System.err.println("DESTINATION_EXISTS")
+        exitProcess(1)
+    } catch (_: java.io.IOException) {
+        System.err.println("LOCAL_IO_FAILED")
+        exitProcess(1)
+    } catch (_: java.sql.SQLException) {
+        System.err.println("LOCAL_DATABASE_ERROR")
+        exitProcess(1)
+    }
+}
+
+private fun runCommand(args: Array<String>) {
+    val library = LocalLibrary(databasePath())
+    fun arg(index: Int) = requireNotNull(args.getOrNull(index)) { "INVALID_ARGUMENTS (see help)" }
+    fun length(vararg values: Int) = require(args.size in values) { "INVALID_ARGUMENTS (see help)" }
+    when (args[0]) {
+        "import" -> { length(2, 3); println(library.import(Path.of(arg(1)), args.getOrNull(2))) }
+        "process" -> { length(1); var count = 0; while (library.processNext()) count++; println("Processed tasks: $count") }
+        "tasks" -> { length(1); library.tasks().forEach(::println) }
+        "list" -> { length(1); library.documents().forEach(::println) }
+        "read" -> {
+            length(2)
+            val document = library.documents().find { it.id == arg(1) } ?: throw IllegalArgumentException("DOCUMENT_NOT_FOUND")
+            println(document)
+            library.blocks(document.id).forEach { println("[${it.ordinal}] ${it.page ?: "-"} ${it.heading.orEmpty()}\n${it.text}\n") }
+        }
+        "search" -> { length(2, 3); library.search(arg(1), args.getOrNull(2)).forEach(::println) }
+        "note" -> { length(5); println(library.saveNote(arg(1), arg(2), arg(3).toInt(), arg(4))) }
+        "notes" -> { length(2); library.notes(arg(1)).forEach(::println) }
+        "position" -> {
+            length(2, 4)
+            if (args.size == 4) library.savePosition(arg(1), arg(2), arg(3).toInt())
+            println(library.position(arg(1)) ?: "NO_POSITION")
+        }
+        "export" -> {
+            length(3)
+            val notes = library.notes(arg(1))
+            require(notes.isNotEmpty()) { "NO_NOTES" }
+            val body = buildString {
+                appendLine("# Reading notes")
+                for (note in notes) {
+                    appendLine()
+                    appendLine("## Block ${note.ordinal} — ${note.version}${if (note.stale) " (stale)" else ""}")
+                    note.text.lineSequence().forEach { appendLine("> $it") }
+                }
+            }
+            Files.writeString(Path.of(arg(2)), body, CREATE_NEW, WRITE)
+        }
+        else -> throw IllegalArgumentException("UNKNOWN_COMMAND (see help)")
+    }
+}
+
+internal fun databasePath(): Path = System.getenv("READER_LOCAL_DB")?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
+    ?: Path.of(System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home"), "IntelligentReader", "reader.db")

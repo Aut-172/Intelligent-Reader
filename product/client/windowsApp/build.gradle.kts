@@ -1,0 +1,16 @@
+plugins {
+    kotlin("jvm")
+    application
+}
+
+kotlin { jvmToolchain(21) }
+
+dependencies {
+    implementation(project(":shared"))
+    implementation("org.xerial:sqlite-jdbc:3.49.1.0")
+    implementation("org.apache.pdfbox:pdfbox:3.0.5")
+    implementation("com.fasterxml.jackson.core:jackson-databind:2.19.4")
+    testImplementation(kotlin("test-junit"))
+}
+
+application { mainClass.set("reader.windows.ReaderCliKt") }

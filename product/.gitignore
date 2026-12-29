@@ -1,0 +1,7 @@
+**/.gradle/
+**/.kotlin/
+**/build/
+**/local.properties
+*.db
+*.db-wal
+*.db-shm
