@@ -51,6 +51,25 @@ class LocalLibraryTest {
         assertEquals(second.version, library.documents().single().version)
     }
 
+    @Test fun editsWithoutMovingTheNoteAndRejectsStaleCopies() {
+        val library = LocalLibrary(database)
+        val path = root.resolve("editable.txt").apply { writeText("A paragraph") }
+        val document = library.import(path)
+        assertTrue(library.processNext())
+        val original = library.saveNote(document.id, document.version, 0, "Original note")
+        val edited = library.editNote(document.id, original, "Edited note\nSecond line")
+        assertEquals(original.copy(text = "Edited note\nSecond line"), edited)
+        assertEquals("NOTE_CHANGED_REFRESH", assertFailsWith<IllegalArgumentException> {
+            library.editNote(document.id, original, "Conflicting edit")
+        }.message)
+        path.writeText("A replacement version")
+        library.import(path, document.id)
+        assertEquals("NOTE_CHANGED_REFRESH", assertFailsWith<IllegalArgumentException> {
+            library.editNote(document.id, edited, "Edit on the old version")
+        }.message)
+        assertEquals(listOf(edited.copy(stale = true)), library.notes(document.id))
+    }
+
     @Test fun searchesSupplementaryUnicodeLetters() {
         val letter = "\uD801\uDC00"
         val file = root.resolve("supplementary.txt").apply { writeText("Reader $letter text") }

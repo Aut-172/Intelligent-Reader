@@ -99,6 +99,11 @@ private class DesktopReader {
             val text = JOptionPane.showInputDialog(window, "Reading note:") ?: return@addNote
             load { library -> library.saveNote(document.id, document.version, ordinal, text) }.then { read(document) }
         }
+        button("Edit note", actions) editNote@{
+            val document = selected() ?: return@editNote
+            load { library -> library.notes(document.id).filter { !it.stale && it.version == document.version } }
+                .then { notes -> editNote(document, notes) }
+        }
         button("Replace version", actions) { selected()?.let(::chooseImport) }
         button("Export notes", actions) exportNotes@{
             val document = selected() ?: return@exportNotes
@@ -134,6 +139,21 @@ private class DesktopReader {
     }
 
     private fun selected() = documents.getOrNull(list.selectedIndex)
+
+    private fun editNote(document: Document, notes: List<Note>) {
+        if (notes.isEmpty()) {
+            status.text = "No editable notes for the current version."
+            return
+        }
+        val choices = notes.map(::NoteChoice).toTypedArray()
+        val choice = JOptionPane.showInputDialog(window, "Select a note to edit:", "Edit note",
+            JOptionPane.PLAIN_MESSAGE, null, choices, choices.first()) as? NoteChoice ?: return
+        val editor = JTextArea(choice.note.text, 6, 40).apply { lineWrap = true; wrapStyleWord = true }
+        if (JOptionPane.showConfirmDialog(window, JScrollPane(editor), "Edit note", JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return
+        val text = editor.text
+        load { library -> library.editNote(document.id, choice.note, text) }.then { read(document, choice.note.ordinal) }
+    }
 
     private fun chooseImport(replace: Document? = null) {
         val picker = JFileChooser().apply { if (replace != null) dialogTitle = "Replace version of ${replace.title}" }
@@ -199,7 +219,7 @@ private class DesktopReader {
                 val targetOffset = targetOrdinal?.let(rendered::offsetAt)
                 content.caretPosition = targetOffset ?: 0
                 status.text = when {
-                    targetOffset != null -> "Opened result at block $targetOrdinal."
+                    targetOffset != null -> "Opened block $targetOrdinal."
                     targetOrdinal != null -> "Result block is no longer available."
                     rendered.position?.let { it.stale || it.version != document.version } == true ->
                         "Saved block ${rendered.position?.ordinal} belongs to an older version."
@@ -280,6 +300,10 @@ private data class SearchChoice(val hit: SearchHit, val title: String) {
         val snippet = hit.block.text.take(85).replace(Regex("\\s+"), " ").trim()
         return "${title.take(50)} · [${hit.block.ordinal}] $snippet"
     }
+}
+
+private data class NoteChoice(val note: Note) {
+    override fun toString(): String = "[${note.ordinal}] ${note.text.take(85).replace(Regex("\\s+"), " ").trim()}"
 }
 
 internal fun renderReaderContent(document: Document, blocks: List<Block>, notes: List<Note>, position: Position?): ReaderContent {
