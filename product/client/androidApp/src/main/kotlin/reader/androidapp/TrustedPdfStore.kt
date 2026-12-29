@@ -1,0 +1,108 @@
+package reader.androidapp
+
+import android.content.Context
+import android.net.Uri
+import android.system.Os
+import android.system.OsConstants
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
+
+internal class TrustedPdfStore(private val context: Context) {
+    private val directory = File(context.filesDir, "trusted-pdf")
+
+    fun cleanupAbandoned() = synchronized(publishLock) {
+        cleanupPendingLocked()
+    }
+
+    private fun cleanupPendingLocked() {
+        if (cleanedPending) return
+        directory.listFiles()?.filter { it.isFile && it.name.startsWith(".pending-") && it.name.endsWith(".tmp") }
+            ?.forEach { it.delete() }
+        cleanedPending = true
+    }
+
+    fun importFromSaf(uri: Uri): String {
+        if (!isTrustedLocalPdfUri(uri)) throw PdfPreviewFailure("仅接受系统本机存储、下载或媒体提供方")
+        val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
+            ?: throw PdfPreviewFailure("无法读取所选文件")
+        descriptor.use {
+            validatePdfPreviewFileSize(it.statSize)
+            try {
+                Os.lseek(it.fileDescriptor, 0, OsConstants.SEEK_SET)
+            } catch (_: Exception) {
+                throw PdfPreviewFailure("文件描述符不可定位；未导入")
+            }
+            return publish(FileInputStream(it.fileDescriptor), it.statSize)
+        }
+    }
+
+    internal fun publish(input: InputStream, declaredSize: Long): String = synchronized(publishLock) {
+        cleanupPendingLocked()
+        validatePdfPreviewFileSize(declaredSize)
+        if (!directory.isDirectory && !directory.mkdirs()) throw PdfPreviewFailure("无法创建本地 PDF 存储")
+        if (entries().size >= MAX_ENTRIES) throw PdfPreviewFailure("最多保留 $MAX_ENTRIES 个 PDF；未导入")
+        val pending = File.createTempFile(".pending-", ".tmp", directory)
+        try {
+            FileOutputStream(pending).use { output ->
+                val buffer = ByteArray(8192)
+                var copied = 0L
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (count == 0) throw PdfPreviewFailure("文件读取未继续；未导入")
+                    copied += count
+                    if (copied > PdfPagePreview.MAX_FILE_BYTES) throw PdfPreviewFailure("PDF 超过 25 MiB；未导入")
+                    output.write(buffer, 0, count)
+                }
+                if (copied != declaredSize) throw PdfPreviewFailure("文件在复制期间发生变化；未导入")
+                output.fd.sync()
+            }
+            val preview = PdfPagePreview(context).render(Uri.fromFile(pending), 0)
+            preview.bitmap.recycle()
+            val id = UUID.randomUUID().toString()
+            Files.move(pending.toPath(), File(directory, "$id.pdf").toPath(), StandardCopyOption.ATOMIC_MOVE)
+            id
+        } finally {
+            pending.delete()
+        }
+    }
+
+    fun entries(): List<String> = directory.listFiles()
+        ?.asSequence()
+        ?.filter { it.isFile && it.name.matches(ENTRY_NAME) && it.length() in 1..PdfPagePreview.MAX_FILE_BYTES }
+        ?.sortedByDescending { it.lastModified() }
+        ?.map { it.name.removeSuffix(".pdf") }
+        ?.toList() ?: emptyList()
+
+    fun open(id: String): Uri? {
+        if (!id.matches(ENTRY_ID)) return null
+        val file = File(directory, "$id.pdf")
+        return if (file.isFile && file.length() in 1..PdfPagePreview.MAX_FILE_BYTES) Uri.fromFile(file) else null
+    }
+
+    fun remove(id: String): Boolean {
+        if (!id.matches(ENTRY_ID)) return false
+        return File(directory, "$id.pdf").delete()
+    }
+
+    companion object {
+        private const val MAX_ENTRIES = 20
+        private val publishLock = Any()
+        private var cleanedPending = false
+        private val ENTRY_ID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+        private val ENTRY_NAME = Regex("${ENTRY_ID.pattern}\\.pdf")
+        private val LOCAL_DOCUMENT_AUTHORITIES = setOf(
+            "com.android.externalstorage.documents",
+            "com.android.providers.downloads.documents",
+            "com.android.providers.media.documents"
+        )
+
+        fun isTrustedLocalPdfUri(uri: Uri): Boolean =
+            uri.scheme == "content" && uri.authority in LOCAL_DOCUMENT_AUTHORITIES
+    }
+}

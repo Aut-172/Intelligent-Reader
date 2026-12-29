@@ -1,0 +1,94 @@
+package reader.androidapp
+
+import android.content.Intent
+import android.graphics.pdf.PdfDocument
+import android.net.Uri
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.util.concurrent.atomic.AtomicBoolean
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TrustedPdfStoreDeviceTest {
+    private fun syntheticPdf(): ByteArray {
+        val document = PdfDocument()
+        return try {
+            val page = document.startPage(PdfDocument.PageInfo.Builder(240, 320, 1).create())
+            document.finishPage(page)
+            ByteArrayOutputStream().also { document.writeTo(it) }.toByteArray()
+        } finally {
+            document.close()
+        }
+    }
+
+    @Test fun publishesValidatedSnapshotAndReopensFromNewActivity() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val store = TrustedPdfStore(context)
+        val bytes = syntheticPdf()
+        val id = store.publish(ByteArrayInputStream(bytes), bytes.size.toLong())
+        var activity: PdfPreviewActivity? = null
+        try {
+            assertTrue(TrustedPdfStore(context).entries().contains(id))
+            val reopened = TrustedPdfStore(context).open(id)
+            assertNotNull(reopened)
+            val preview = PdfPagePreview(context).render(reopened!!, 0)
+            try {
+                assertEquals(1, preview.pageCount)
+                assertNotEquals(context.applicationInfo.uid, preview.rendererUid)
+            } finally {
+                preview.bitmap.recycle()
+            }
+            activity = instrumentation.startActivitySync(
+                Intent(context, PdfPreviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ) as PdfPreviewActivity
+            val list = PdfPreviewActivity::class.java.getDeclaredField("savedList").apply { isAccessible = true }
+                .get(activity) as LinearLayout
+            val row = (0 until list.childCount).map { list.getChildAt(it) }
+                .filterIsInstance<LinearLayout>().first { (it.getChildAt(0) as Button).text.contains(id.take(8)) }
+            instrumentation.runOnMainSync { (row.getChildAt(0) as Button).performClick() }
+            val message = PdfPreviewActivity::class.java.getDeclaredField("message").apply { isAccessible = true }
+                .get(activity) as TextView
+            val deadline = System.currentTimeMillis() + 8_000
+            val opened = AtomicBoolean(false)
+            while (!opened.get() && System.currentTimeMillis() < deadline) {
+                instrumentation.waitForIdleSync()
+                instrumentation.runOnMainSync { opened.set(message.text.contains("私有 PDF 副本")) }
+                Thread.sleep(30)
+            }
+            assertTrue("saved PDF did not reopen in the activity", opened.get())
+        } finally {
+            activity?.let { opened -> instrumentation.runOnMainSync { opened.finish() } }
+            assertTrue(store.remove(id))
+        }
+    }
+
+    @Test fun rejectsInvalidAndInterruptedCopiesWithoutPublishedEntry() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = TrustedPdfStore(context)
+        val before = store.entries()
+        val bytes = syntheticPdf()
+        assertTrue(runCatching { store.publish(ByteArrayInputStream(bytes), bytes.size.toLong() - 1) }.isFailure)
+        assertTrue(runCatching { store.publish(ByteArrayInputStream("not PDF".toByteArray()), 7) }.isFailure)
+        assertTrue(runCatching { store.publish(ByteArrayInputStream(bytes), PdfPagePreview.MAX_FILE_BYTES + 1) }.isFailure)
+        val interrupted = object : InputStream() {
+            override fun read(): Int = throw IOException("simulated source failure")
+        }
+        assertTrue(runCatching { store.publish(interrupted, bytes.size.toLong()) }.isFailure)
+        assertEquals(before, store.entries())
+        assertFalse(context.filesDir.resolve("trusted-pdf").listFiles()
+            .orEmpty().any { it.name.startsWith(".pending-") })
+        assertFalse(TrustedPdfStore.isTrustedLocalPdfUri(Uri.fromFile(context.filesDir)))
+        assertFalse(TrustedPdfStore.isTrustedLocalPdfUri(Uri.parse("content://other.provider/document/1")))
+    }
+}

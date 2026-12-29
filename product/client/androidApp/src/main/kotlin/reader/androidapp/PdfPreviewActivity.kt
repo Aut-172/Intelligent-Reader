@@ -20,28 +20,45 @@ class PdfPreviewActivity : Activity() {
     private lateinit var image: ImageView
     private lateinit var previous: Button
     private lateinit var next: Button
+    private lateinit var choose: Button
+    private lateinit var importButton: Button
+    private lateinit var savedList: LinearLayout
+    private lateinit var store: TrustedPdfStore
     private var selected: Uri? = null
+    private var savedId: String? = null
     private var bitmap: Bitmap? = null
     private var page = 0
     private var pageCount = 0
     private var requestedPage: Int? = null
     private var generation = 0
+    private var importing = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        store = TrustedPdfStore(applicationContext)
+        worker.execute { store.cleanupAbandoned() }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(16, 16, 16, 24)
         }
         content.addView(TextView(this).apply {
-            text = "可信本地 PDF · 仅逐页预览，不导入、不 OCR；不支持任意第三方 PDF"
+            text = "可信本地 PDF · 逐页预览或显式导入私有副本；不 OCR、不支持任意第三方 PDF"
             textSize = 18f
         })
-        content.addView(Button(this).apply {
+        choose = Button(this).apply {
             text = "选择本机 PDF…"
             setOnClickListener { pickPdf() }
-        })
-        message = TextView(this).apply { text = "请选择可信文件；不复制到应用，不保存授权或文档。"; textSize = 17f }
+        }
+        content.addView(choose)
+        importButton = Button(this).apply {
+            text = "导入当前 PDF 的私有副本（最多 25 MiB）"
+            setOnClickListener { importCurrent() }
+        }
+        content.addView(importButton)
+        content.addView(TextView(this).apply { text = "已导入的本机 PDF（仅私有副本）" })
+        savedList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(savedList)
+        message = TextView(this).apply { text = "请选择可信文件；预览不复制，导入需再次点击。"; textSize = 17f }
         content.addView(message)
         previous = Button(this).apply { text = "上一页"; setOnClickListener { show(page - 1) } }
         next = Button(this).apply { text = "下一页"; setOnClickListener { show(page + 1) } }
@@ -51,12 +68,89 @@ class PdfPreviewActivity : Activity() {
         content.addView(image, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         setContentView(ScrollView(this).apply { addView(content) })
         updateNavigation()
-        selected = savedInstanceState?.getParcelable("pdf_uri") ?: intent.data
+        refreshSaved()
+        savedId = savedInstanceState?.getString("pdf_saved_id")
+        selected = if (savedId != null) store.open(savedId!!) else savedInstanceState?.getParcelable("pdf_uri") ?: intent.data
         page = savedInstanceState?.getInt("pdf_page") ?: 0
         selected?.let { show(page) }
     }
 
+    private fun refreshSaved() {
+        savedList.removeAllViews()
+        val ids = store.entries()
+        if (ids.isEmpty()) savedList.addView(TextView(this).apply { text = "暂无已导入 PDF" })
+        ids.forEach { id ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(Button(this).apply {
+                text = "打开 PDF ${id.take(8)}"
+                setOnClickListener {
+                    if (importing) return@setOnClickListener
+                    val uri = store.open(id)
+                    if (uri == null) {
+                        message.text = "私有副本不可读；未打开"
+                        refreshSaved()
+                    } else {
+                        savedId = id
+                        selected = uri
+                        page = 0
+                        pageCount = 0
+                        show(0)
+                    }
+                }
+            })
+            row.addView(Button(this).apply {
+                text = "移除"
+                setOnClickListener {
+                    if (importing) return@setOnClickListener
+                    if (store.remove(id)) {
+                        if (savedId == id) {
+                            savedId = null
+                            selected = null
+                            generation++
+                            clearImage()
+                            pageCount = 0
+                            updateNavigation()
+                        }
+                        message.text = "已移除私有 PDF 副本"
+                        refreshSaved()
+                    } else message.text = "移除失败；副本未改变"
+                }
+            })
+            savedList.addView(row)
+        }
+    }
+
+    private fun importCurrent() {
+        val uri = selected ?: return
+        if (importing || savedId != null || pageCount == 0) return
+        importing = true
+        updateNavigation()
+        message.text = "正在复制并在隔离进程校验 PDF…"
+        val request = ++generation
+        worker.execute {
+            val result = runCatching { store.importFromSaf(uri) }
+            runOnUiThread {
+                if (isDestroyed || request != generation) return@runOnUiThread
+                importing = false
+                val id = result.getOrNull()
+                if (id == null) {
+                    message.text = (result.exceptionOrNull() as? PdfPreviewFailure)?.message
+                        ?: "PDF 复制或校验失败；未添加到私有列表"
+                    updateNavigation()
+                } else {
+                    savedId = id
+                    selected = store.open(id)
+                    page = 0
+                    pageCount = 0
+                    refreshSaved()
+                    show(0)
+                }
+            }
+        }
+    }
+
     private fun pickPdf() {
+        if (importing) return
         val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "application/pdf"
@@ -78,11 +172,12 @@ class PdfPreviewActivity : Activity() {
             return
         }
         val uri = data.data ?: return
-        if (uri.scheme != "content" || uri.authority !in LOCAL_DOCUMENT_AUTHORITIES) {
+        if (!TrustedPdfStore.isTrustedLocalPdfUri(uri)) {
             message.text = "仅接受系统本机存储、下载或媒体提供方；未预览"
             return
         }
         selected = uri
+        savedId = null
         page = 0
         pageCount = 0
         clearImage()
@@ -90,6 +185,7 @@ class PdfPreviewActivity : Activity() {
     }
 
     private fun show(index: Int) {
+        if (importing) return
         val uri = selected ?: return
         if (pageCount != 0 && index !in 0 until pageCount) return
         val request = ++generation
@@ -127,7 +223,7 @@ class PdfPreviewActivity : Activity() {
                     page = rendered.index
                     pageCount = rendered.pageCount
                     requestedPage = null
-                    message.text = "第 ${page + 1} / $pageCount 页 · 仅临时预览"
+                    message.text = "第 ${page + 1} / $pageCount 页 · ${if (savedId == null) "临时预览" else "私有 PDF 副本"}"
                 }
                 updateNavigation()
             }
@@ -135,8 +231,10 @@ class PdfPreviewActivity : Activity() {
     }
 
     private fun updateNavigation() {
-        previous.isEnabled = pageCount > 0 && page > 0
-        next.isEnabled = pageCount > 0 && page + 1 < pageCount
+        choose.isEnabled = !importing
+        previous.isEnabled = !importing && pageCount > 0 && page > 0
+        next.isEnabled = !importing && pageCount > 0 && page + 1 < pageCount
+        importButton.isEnabled = !importing && selected != null && savedId == null && pageCount > 0
     }
 
     private fun clearImage() {
@@ -148,6 +246,7 @@ class PdfPreviewActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putParcelable("pdf_uri", selected)
+        outState.putString("pdf_saved_id", savedId)
         outState.putInt("pdf_page", requestedPage ?: page)
     }
 
@@ -160,10 +259,5 @@ class PdfPreviewActivity : Activity() {
 
     companion object {
         private const val PICK_PDF = 1
-        private val LOCAL_DOCUMENT_AUTHORITIES = setOf(
-            "com.android.externalstorage.documents",
-            "com.android.providers.downloads.documents",
-            "com.android.providers.media.documents"
-        )
     }
 }
