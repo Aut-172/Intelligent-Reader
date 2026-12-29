@@ -52,7 +52,9 @@ class MainActivity : Activity() {
     private var current: LocalDocument? = null
     private var blocks: List<TextBlock> = emptyList()
     private var notes: List<LocalNote> = emptyList()
+    private var selectedNotes: List<EditableNote> = emptyList()
     private var selectedOrdinal: Int? = null
+    private var noteGeneration = 0
     private var page = 0
     private var pendingExportTaskId: String? = null
 
@@ -285,12 +287,14 @@ class MainActivity : Activity() {
 
     private fun open(document: LocalDocument, target: SearchHit? = null) {
         val generation = ++searchGeneration
+        noteGeneration++
         status.text = "正在打开 ${document.title}…"
         perform({ Triple(library.blocks(document), library.notes(document), library.readingPosition(document)) }) { result ->
             if (generation != searchGeneration) return@perform
             current = document
             blocks = result.first
             notes = result.second
+            selectedNotes = emptyList()
             selectedOrdinal = null
             title.text = "正在阅读：${document.title}（仅本机）"
             selection.text = "选择段落查看内容并添加笔记"
@@ -341,9 +345,75 @@ class MainActivity : Activity() {
             }
         }
         noteList.removeAllViews()
-        val matching = notes.filter { it.ordinal == block.ordinal }
-        if (matching.isEmpty()) noteList.addView(label("此段落暂无笔记"))
-        matching.forEach { note -> noteList.addView(label("• ${note.body}")) }
+        noteList.addView(label("正在读取此段落的笔记…"))
+        val document = current ?: return
+        val ordinal = block.ordinal
+        loadSelectedNotes(document, ordinal)
+    }
+
+    private fun loadSelectedNotes(document: LocalDocument, ordinal: Int) {
+        val generation = ++noteGeneration
+        perform({ library.editableNotes(document, ordinal) }) { loaded ->
+            if (generation != noteGeneration || current?.id != document.id || selectedOrdinal != ordinal) return@perform
+            selectedNotes = loaded
+            renderSelectedNotes()
+        }
+    }
+
+    private fun renderSelectedNotes(editing: EditableNote? = null) {
+        noteList.removeAllViews()
+        if (selectedNotes.isEmpty()) noteList.addView(label("此段落暂无笔记"))
+        selectedNotes.forEach { note ->
+            noteList.addView(label("• ${note.body}"))
+            if (editing?.id == note.id) {
+                val input = EditText(this).apply { setText(note.body); hint = "修改本地笔记（最多 4000 字）" }
+                noteList.addView(input)
+                val save = button("保存修改") { }
+                save.setOnClickListener { saveEditedNote(note, input, save) }
+                noteList.addView(save)
+                noteList.addView(button("取消修改") {
+                    val document = current ?: return@button
+                    val ordinal = selectedOrdinal ?: return@button
+                    loadSelectedNotes(document, ordinal)
+                })
+            } else {
+                noteList.addView(button("编辑笔记") {
+                    noteGeneration++
+                    renderSelectedNotes(note)
+                })
+            }
+        }
+    }
+
+    private fun saveEditedNote(note: EditableNote, input: EditText, save: Button) {
+        val document = current ?: return
+        if (selectedOrdinal != note.ordinal) return
+        val body = input.text.toString().trim()
+        if (body.isEmpty() || body.length > 4000) { status.text = "笔记须为 1–4000 字"; return }
+        save.isEnabled = false
+        val generation = noteGeneration
+        status.text = "正在保存修改…"
+        perform({
+            if (library.updateNote(document, note, body)) {
+                Triple(true, library.notes(document), library.editableNotes(document, note.ordinal))
+            } else Triple(false, emptyList(), emptyList())
+        }, onFailure = {
+            if (current?.id == document.id && selectedOrdinal == note.ordinal && generation == noteGeneration) {
+                save.isEnabled = true
+            }
+        }) { result ->
+            if (current?.id != document.id || selectedOrdinal != note.ordinal) return@perform
+            if (result.first) notes = result.second
+            if (generation != noteGeneration) return@perform
+            if (result.first) {
+                selectedNotes = result.third
+                renderSelectedNotes()
+                status.text = "笔记修改已保存到本机"
+            } else {
+                save.isEnabled = true
+                status.text = "笔记已被修改或删除；未覆盖。请复制草稿后取消并重新编辑"
+            }
+        }
     }
 
     private fun scrollToSelection() {
@@ -404,13 +474,15 @@ class MainActivity : Activity() {
         }) { saved ->
             if (current?.id != document.id) return@perform
             notes = saved
-            noteInput.text.clear()
-            blocks.firstOrNull { it.ordinal == ordinal }?.let { select(it) }
+            if (selectedOrdinal == ordinal) {
+                noteInput.text.clear()
+                blocks.firstOrNull { it.ordinal == ordinal }?.let { select(it) }
+            }
             status.text = "笔记已保存到本机"
         }
     }
 
-    private fun <T> perform(work: () -> T, done: (T) -> Unit) {
+    private fun <T> perform(work: () -> T, onFailure: (() -> Unit)? = null, done: (T) -> Unit) {
         worker.execute {
             try {
                 val result = work()
@@ -420,7 +492,12 @@ class MainActivity : Activity() {
                     is UserFacingFailure, is IllegalArgumentException -> failure.message ?: "操作失败"
                     else -> "操作失败；本地数据未上传，请重试或重新选择文件"
                 }
-                main.post { if (!isDestroyed) status.text = message }
+                main.post {
+                    if (!isDestroyed) {
+                        status.text = message
+                        onFailure?.invoke()
+                    }
+                }
             }
         }
     }

@@ -26,6 +26,7 @@ data class LocalDocument(
 )
 
 data class LocalNote(val ordinal: Int, val body: String)
+internal data class EditableNote(val id: String, val ordinal: Int, val body: String)
 class UserFacingFailure(message: String) : IOException(message)
 
 internal data class ImportTask(val id: String, val title: String, val markdown: Boolean, val error: String?, val canRetry: Boolean)
@@ -262,6 +263,15 @@ class LocalLibrary internal constructor(
 
     fun notes(document: LocalDocument): List<LocalNote> = notesFor(document.id)
 
+    internal fun editableNotes(document: LocalDocument, ordinal: Int): List<EditableNote> = readableDatabase.rawQuery(
+        "SELECT id, ordinal, body FROM notes WHERE document_id = ? AND ordinal = ? ORDER BY created_at DESC, rowid DESC",
+        arrayOf(document.id, ordinal.toString()),
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(EditableNote(cursor.getString(0), cursor.getInt(1), cursor.getString(2)))
+        }
+    }
+
     private fun notesFor(documentId: String): List<LocalNote> = readableDatabase.rawQuery(
         "SELECT ordinal, body FROM notes WHERE document_id = ? ORDER BY created_at DESC, rowid DESC",
         arrayOf(documentId),
@@ -412,6 +422,14 @@ class LocalLibrary internal constructor(
             put("created_at", System.currentTimeMillis())
         }
         writableDatabase.insertOrThrow("notes", null, values)
+    }
+
+    internal fun updateNote(document: LocalDocument, note: EditableNote, body: String): Boolean {
+        val text = body.trim()
+        require(text.isNotEmpty() && text.length <= 4000) { "笔记须为 1–4000 字" }
+        return writableDatabase.update("notes", ContentValues().apply { put("body", text) },
+            "id = ? AND document_id = ? AND ordinal = ? AND body = ?",
+            arrayOf(note.id, document.id, note.ordinal.toString(), note.body)) == 1
     }
 
     companion object {
