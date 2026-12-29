@@ -5,6 +5,8 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -15,6 +17,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class AiQueryControllerTest {
@@ -101,6 +104,47 @@ class AiQueryControllerTest {
         mvc.perform(get("/api/v1/ai/queries/" + id + "/events").principal(() -> "account-b")
                         .accept("text/event-stream"))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void expiredResultReturnsGoneForPoll() throws Exception {
+        assertExpiredResult("");
+    }
+
+    @Test
+    void expiredResultReturnsGoneBeforeOpeningSse() throws Exception {
+        assertExpiredResult("/events");
+    }
+
+    private static void assertExpiredResult(String suffix) throws Exception {
+        UUID id = UUID.randomUUID();
+        AiResultRepository repository = mock(AiResultRepository.class);
+        AiResultRepository.QueryRow expired = new AiResultRepository.QueryRow(id, "account-a", "request-1",
+                new byte[32], "completed", null, null, 3, Instant.EPOCH);
+        when(repository.get("account-a", id)).thenReturn(expired);
+        AiQueryService realService = new AiQueryService(repository, mock(ModelAdapter.class),
+                new ObjectMapper(), false);
+        AiQueryController realController = new AiQueryController(realService, new EvidenceValidator(),
+                new ObjectMapper());
+        try {
+            MockMvc realMvc = MockMvcBuilders.standaloneSetup(realController)
+                    .setControllerAdvice(new AiErrors()).build();
+            MockHttpServletRequestBuilder request = get("/api/v1/ai/queries/" + id + suffix)
+                    .principal(() -> "account-a");
+            if (suffix.equals("/events")) request.accept("text/event-stream");
+
+            var response = realMvc.perform(request)
+                    .andExpect(status().isGone())
+                    .andExpect(header().doesNotExist(HttpHeaders.RETRY_AFTER));
+            if (suffix.equals("/events")) {
+                response.andExpect(request().asyncNotStarted());
+            } else {
+                response.andExpect(jsonPath("$.error.code").value("RESULT_EXPIRED"));
+            }
+        } finally {
+            realController.stop();
+            realService.stop();
+        }
     }
 
     private static AiResultRepository.QueryRow row(UUID id, String status, int version) {
