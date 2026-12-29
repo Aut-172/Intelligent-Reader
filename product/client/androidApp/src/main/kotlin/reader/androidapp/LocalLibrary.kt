@@ -10,11 +10,7 @@ import android.provider.OpenableColumns
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.nio.ByteBuffer
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
+import java.io.InputStream
 import java.util.UUID
 import reader.core.TextBlock
 import reader.core.TextParser
@@ -29,7 +25,9 @@ data class LocalDocument(
 data class LocalNote(val ordinal: Int, val body: String)
 class UserFacingFailure(message: String) : IOException(message)
 
-class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "library.db", null, 2) {
+internal data class ImportTask(val id: String, val title: String, val markdown: Boolean, val error: String?)
+
+class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "library.db", null, 3) {
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
     }
@@ -38,14 +36,16 @@ class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "li
         db.execSQL("CREATE TABLE documents (id TEXT PRIMARY KEY, title TEXT NOT NULL, markdown INTEGER NOT NULL, fingerprint TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE notes (id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id), ordinal INTEGER NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL(READING_POSITIONS_SCHEMA)
+        db.execSQL(IMPORT_TASKS_SCHEMA)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion == 1 && newVersion == 2) { "Unsupported library schema: $oldVersion -> $newVersion" }
-        db.execSQL(READING_POSITIONS_SCHEMA)
+        check(oldVersion in 1..2 && newVersion == 3) { "Unsupported library schema: $oldVersion -> $newVersion" }
+        if (oldVersion == 1) db.execSQL(READING_POSITIONS_SCHEMA)
+        db.execSQL(IMPORT_TASKS_SCHEMA)
     }
 
-    fun import(uri: Uri): LocalDocument {
+    internal fun stageImport(uri: Uri): String {
         val title = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
         }?.substringAfterLast('/')?.substringAfterLast('\\')?.replace(Regex("[\\p{Cntrl}]"), " ")
@@ -56,47 +56,45 @@ class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "li
             "md", "markdown" -> true
             else -> throw UserFacingFailure("仅支持 .txt、.md 和 .markdown 文件")
         }
-        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(8192)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                if (output.size() + count > MAX_BYTES) throw UserFacingFailure("文件超过 10 MiB 限制")
-                output.write(buffer, 0, count)
-            }
-            output.toByteArray()
-        } ?: throw UserFacingFailure("无法读取所选文件；请检查系统授权")
-        val text = try {
-            StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
-        } catch (failure: CharacterCodingException) {
-            throw UserFacingFailure("文件不是有效的 UTF-8 文本")
+        return stageImport(title, markdown) {
+            context.contentResolver.openInputStream(uri)
+                ?: throw UserFacingFailure("无法读取所选文件；请检查系统授权")
         }
-        if ('\u0000' in text) throw UserFacingFailure("文件包含二进制内容，无法作为文本导入")
-        if (TextParser.parse(text, markdown).none { it.text.isNotBlank() }) {
-            throw UserFacingFailure("文件没有可阅读的文本")
-        }
-        val fingerprint = MessageDigest.getInstance("SHA-256").digest(bytes)
-            .joinToString("") { "%02x".format(it) }
-        val document = LocalDocument(UUID.randomUUID().toString(), title, markdown, fingerprint)
+    }
+
+    internal fun stageImport(title: String, markdown: Boolean, open: () -> InputStream): String = synchronized(snapshotLock) {
+        val id = UUID.randomUUID().toString()
         val directory = File(context.filesDir, "documents").apply { mkdirs() }
-        val target = File(directory, "${document.id}.txt")
-        val temporary = File(directory, "${document.id}.tmp")
+        val target = snapshot(id)
+        val temporary = File(directory, "$id.tmp")
         try {
-            temporary.outputStream().use { it.write(bytes) }
+            open().use { input ->
+                temporary.outputStream().use { output ->
+                    copyImportBytes(input, output)
+                    output.fd.sync()
+                }
+            }
             if (!temporary.renameTo(target)) throw UserFacingFailure("无法保存本地文件")
             val values = ContentValues().apply {
-                put("id", document.id)
-                put("title", document.title)
-                put("markdown", if (document.markdown) 1 else 0)
-                put("fingerprint", document.fingerprint)
+                put("id", id)
+                put("title", title)
+                put("markdown", if (markdown) 1 else 0)
                 put("created_at", System.currentTimeMillis())
             }
-            writableDatabase.insertOrThrow("documents", null, values)
-            return document
+            val database = writableDatabase
+            database.beginTransaction()
+            try {
+                val count = database.rawQuery("SELECT count(*) FROM import_tasks", null).use { cursor ->
+                    check(cursor.moveToFirst())
+                    cursor.getInt(0)
+                }
+                if (count >= 8) throw UserFacingFailure("导入任务已满；请等待或丢弃不需要的任务")
+                database.insertOrThrow("import_tasks", null, values)
+                database.setTransactionSuccessful()
+            } finally {
+                database.endTransaction()
+            }
+            id
         } catch (failure: Exception) {
             target.delete()
             throw failure
@@ -104,6 +102,70 @@ class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "li
             temporary.delete()
         }
     }
+
+    internal fun collectUnreferencedSnapshots() = synchronized(snapshotLock) {
+        val referenced = readableDatabase.rawQuery("SELECT id FROM documents UNION SELECT id FROM import_tasks", null)
+            .use { cursor -> buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+        File(context.filesDir, "documents").listFiles()?.forEach { file ->
+            if (file.isFile && SNAPSHOT_NAME.matches(file.name) && file.name.substringBefore('.') !in referenced) file.delete()
+        }
+    }
+
+    internal fun importTasks(): List<ImportTask> = readableDatabase.rawQuery(
+        "SELECT id, title, markdown, error FROM import_tasks ORDER BY created_at, id", null,
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(ImportTask(cursor.getString(0), cursor.getString(1), cursor.getInt(2) != 0, cursor.getString(3)))
+            }
+        }
+    }
+
+    internal fun processImport(id: String, stopped: () -> Boolean) {
+        val task = importTasks().firstOrNull { it.id == id && it.error == null } ?: return
+        val bytes = snapshot(id).inputStream().use { input ->
+            ByteArrayOutputStream().use { output ->
+                copyImportBytes(input, output)
+                output.toByteArray()
+            }
+        }
+        val fingerprint = validatedImportFingerprint(bytes, task.markdown)
+        val database = writableDatabase
+        database.beginTransaction()
+        try {
+            if (!stopped() && database.delete("import_tasks", "id = ? AND error IS NULL", arrayOf(id)) == 1) {
+                val values = ContentValues().apply {
+                    put("id", id)
+                    put("title", task.title)
+                    put("markdown", if (task.markdown) 1 else 0)
+                    put("fingerprint", fingerprint)
+                    put("created_at", System.currentTimeMillis())
+                }
+                database.insertOrThrow("documents", null, values)
+            }
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
+    }
+
+    internal fun failImport(id: String, message: String) {
+        val values = ContentValues().apply { put("error", message) }
+        writableDatabase.update("import_tasks", values, "id = ? AND error IS NULL", arrayOf(id))
+    }
+
+    internal fun retryImport(id: String): Boolean {
+        val values = ContentValues().apply { putNull("error") }
+        return writableDatabase.update("import_tasks", values, "id = ? AND error IS NOT NULL", arrayOf(id)) == 1
+    }
+
+    internal fun discardImport(id: String): Boolean {
+        val discarded = writableDatabase.delete("import_tasks", "id = ?", arrayOf(id)) == 1
+        if (discarded) snapshot(id).delete()
+        return discarded
+    }
+
+    private fun snapshot(id: String) = File(File(context.filesDir, "documents"), "$id.txt")
 
     fun documents(): List<LocalDocument> = readableDatabase.rawQuery(
         "SELECT id, title, markdown, fingerprint FROM documents ORDER BY created_at DESC", null,
@@ -116,7 +178,7 @@ class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "li
     }
 
     fun blocks(document: LocalDocument): List<TextBlock> {
-        val file = File(File(context.filesDir, "documents"), "${document.id}.txt")
+        val file = snapshot(document.id)
         if (!file.isFile) throw UserFacingFailure("本地文件丢失，请重新导入")
         return TextParser.parse(file.readText(Charsets.UTF_8).removePrefix("\uFEFF"), document.markdown)
     }
@@ -175,11 +237,19 @@ class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "li
     }
 
     companion object {
-        private const val MAX_BYTES = 10 * 1024 * 1024
+        private val snapshotLock = Any()
+        private val SNAPSHOT_NAME = Regex("[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\\.(txt|tmp)")
         private const val READING_POSITIONS_SCHEMA = """CREATE TABLE reading_positions (
             document_id TEXT NOT NULL PRIMARY KEY REFERENCES documents(id),
             fingerprint TEXT NOT NULL,
             ordinal INTEGER NOT NULL CHECK (ordinal >= 0)
+        )"""
+        private const val IMPORT_TASKS_SCHEMA = """CREATE TABLE import_tasks (
+            id TEXT NOT NULL PRIMARY KEY,
+            title TEXT NOT NULL,
+            markdown INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            error TEXT
         )"""
     }
 }

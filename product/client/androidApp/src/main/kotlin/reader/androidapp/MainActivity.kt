@@ -13,6 +13,10 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.lifecycle.Observer
+import androidx.lifecycle.LiveData
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import java.util.concurrent.Executors
 import reader.core.TextBlock
 
@@ -20,6 +24,10 @@ class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private lateinit var library: LocalLibrary
+    private lateinit var scheduler: WorkManager
+    private lateinit var importWork: LiveData<List<WorkInfo>>
+    private lateinit var importQueue: LinearLayout
+    private val importObserver = Observer<List<WorkInfo>> { refreshShelf() }
     private lateinit var status: TextView
     private lateinit var shelf: LinearLayout
     private lateinit var title: TextView
@@ -41,6 +49,8 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         pendingExportDocumentId = savedInstanceState?.getString(EXPORT_DOCUMENT_ID)
         library = LocalLibrary(applicationContext)
+        scheduler = WorkManager.getInstance(applicationContext)
+        importWork = scheduler.getWorkInfosByTagLiveData(IMPORT_WORK_TAG)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(16, 16, 16, 24)
@@ -49,6 +59,8 @@ class MainActivity : Activity() {
         content.addView(button("导入 TXT / Markdown") { pickFile() })
         status = label("内容仅保存在本机。选择文件开始阅读。")
         content.addView(status)
+        content.addView(label("本地导入任务"))
+        importQueue = column(content)
         content.addView(label("文档库"))
         shelf = column(content)
         title = label("")
@@ -75,7 +87,22 @@ class MainActivity : Activity() {
         content.addView(button("保存笔记") { saveNote() })
         content.addView(button("导出当前文档笔记…") { chooseExportDestination() })
         setContentView(ScrollView(this).apply { addView(content) })
-        refreshShelf()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        importWork.observeForever(importObserver)
+        perform({
+            library.collectUnreferencedSnapshots()
+            library.importTasks().filter { it.error == null }.forEach { scheduler.enqueueImport(it.id) }
+        }) {
+            refreshShelf()
+        }
+    }
+
+    override fun onStop() {
+        importWork.removeObserver(importObserver)
+        super.onStop()
     }
 
     private fun pickFile() {
@@ -100,11 +127,14 @@ class MainActivity : Activity() {
             return
         }
         val uri = data.data ?: return
-        status.text = "正在导入；请稍候…"
-        perform({ library.import(uri) }) { document ->
-            status.text = "已导入 ${document.title}，仅保存在本机"
+        status.text = "正在复制到本机；请稍候…"
+        perform({
+            val id = library.stageImport(uri)
+            runCatching { scheduler.enqueueImport(id) }.isSuccess
+        }) { scheduled ->
+            status.text = if (scheduled) "副本已保存，解析后显示在文档库"
+                else "副本已保存；请重新打开应用恢复后台调度"
             refreshShelf()
-            open(document)
         }
     }
 
@@ -141,7 +171,26 @@ class MainActivity : Activity() {
     }
 
     private fun refreshShelf() {
-        perform({ library.documents() }) { documents ->
+        perform({ library.importTasks() to library.documents() }) { (tasks, documents) ->
+            importQueue.removeAllViews()
+            tasks.forEach { task ->
+                importQueue.addView(label("${task.title} · ${task.error ?: "等待或正在解析"}"))
+                if (task.error != null) importQueue.addView(button("重试此任务") {
+                    perform({ if (library.retryImport(task.id)) scheduler.enqueueImport(task.id, replace = true) }) {
+                        refreshShelf()
+                    }
+                })
+                importQueue.addView(button(if (task.error == null) "取消此任务" else "丢弃此任务") {
+                    perform({
+                        val discarded = library.discardImport(task.id)
+                        if (discarded) scheduler.cancelUniqueWork(importWorkName(task.id))
+                        discarded
+                    }) { discarded ->
+                        status.text = if (discarded) "已丢弃导入任务" else "任务已结束；文档库未改动"
+                        refreshShelf()
+                    }
+                })
+            }
             shelf.removeAllViews()
             if (documents.isEmpty()) shelf.addView(label("暂无文档"))
             documents.forEach { document ->

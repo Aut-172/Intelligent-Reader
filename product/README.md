@@ -10,7 +10,7 @@
 |---|---|---|
 | 共享核心 | `client/settings.gradle.kts`、`client/shared/{build,android}.gradle.kts`、`src/commonMain` / `src/commonTest` | 平台无关文本分块、Markdown 标题路径与测试向量。JVM 测试、Android debug 构建已验证。 |
 | Windows | `client/windowsApp/build.gradle.kts`、`src/main/kotlin` / `src/test/kotlin` | Swing 窗口与 CLI；TXT/Markdown、PDF 文本提取和可选本地 OCR；SQLite 版本、任务租约、全文索引、阅读位置、笔记、Markdown 导出；显式进度同步试点和演示问答。 |
-| Android | `client/androidApp/build.gradle.kts`、`src/main/AndroidManifest.xml`、`src/main/kotlin` / `src/test/kotlin` | Android 12+ SAF 选择，TXT/Markdown 导入、按段续读、单文档检索、按段笔记与显式 Markdown 导出。无网络权限。 |
+| Android | `client/androidApp/build.gradle.kts`、`client/gradle.properties`、`src/main/kotlin` / `src/test/kotlin` | Android 12+ SAF 选择、持久 TXT/Markdown 导入、按段续读、单文档检索、按段笔记与显式 Markdown 导出。不申请 `INTERNET`。 |
 | 服务端 | `server/pom.xml`、`src/main/resources/application.yml`、`src/main/resources/db/migration`、`src/main/java` / `src/test/java` | 单应用内 `identitysync`、`ai`、`taskaudit` 三个逻辑单元，各写自己的 PostgreSQL 表。REST/JSON、SSE、最终结果轮询；任务租约与无内容审计，无消息代理。 |
 
 原文与解析结果、全文索引、平台路径留在本机。Windows 导入保存只读内容快照，原文件不写入；版本哈希匹配用于去重，显式关联才更换现行版本。旧锚点保留笔记但标为 `stale`，旧版本不参与检索。文档队列状态和索引写入同事务提交；已过期租约不能写入结果。没有可用 OCR 能力、识别失败或超出限额的 PDF 页面保留降级标记，不伪造识别结果。
@@ -81,11 +81,11 @@ Windows 收到 `503 SYNC_UNAVAILABLE` 时，不把操作标成冲突，不改游
 gradle -p product/client -Pandroid :androidApp:testDebugUnitTest :androidApp:assembleDebug
 ```
 
-Android 单元测试与 debug APK 编译已在本机验证，产物位于 `client/androidApp/build/outputs/apk/debug/androidApp-debug.apk`。SQLite V2 新增本机阅读位置，宿主 SQLite 验证新增表不改变 V1 文档或笔记。未在设备上安装；Android 12+ 的 SAF 授权、持久笔记、续读、进程重建、签名 release 和升级仍待设备验收。[Android 模块说明](client/androidApp/README.md)
+Android 单元测试与 debug APK 编译已在本机验证，产物位于 `client/androidApp/build/outputs/apk/debug/androidApp-debug.apk`。SQLite V3 保存导入任务，WorkManager 处理已复制到本机的文本。未在设备上安装；Android 12+ 的 SAF 授权、持久笔记、续读、任务恢复、签名 release 和升级仍待设备验收。[Android 模块说明](client/androidApp/README.md)
 
 ## 一期后续验收门槛
 
 1. **文档与检索**：评估 Android PDF/OCR、Windows OCR 金标、定位坐标、向量与混合检索；使用构件 47 的金标样本与资源门槛。当前 Windows OCR 只用于补足无文本 PDF 页面，不提供 PDF 图形阅读界面；Android 只有文本搜索。
-2. **双端持久任务与同步**：接入 Android 持久任务和系统凭据存储，完善本地事务 outbox、冲突副本、撤权、同步重放和长期离线重基；按批准的 tombstone 保留策略验证删除。不得把服务端当前的冲突拒绝当作完整冲突处理。
+2. **双端持久任务与同步**：验收 Android 已接入的持久导入任务；持久导出、Android 同步和系统凭据存储尚未接入。继续完善本地事务 outbox、冲突副本、撤权、同步重放和长期离线重基；按批准的 tombstone 保留策略验证删除。不得把服务端当前的冲突拒绝当作完整冲突处理。
 3. **模型与问答**：按[开发决策 RD-06](../docs/开发追踪/01-产品开发决策记录.md#rd-06专用项目核验与真实试点放行)核对首选专用项目的固定版本、实际计费、数据政策与授权，再接入真实模型；当前只有演示问答和环回试点验证，真实弱网与引用评测仍待验收。
 4. **部署与安全**：确认正式账户、TLS 终止、限速、密钥轮换、数据库角色隔离、内容无关日志及保留策略；验证真实部署、设备与升级矩阵。当前未达到生产上线或一期全量验收。
