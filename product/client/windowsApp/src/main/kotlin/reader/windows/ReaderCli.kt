@@ -1,6 +1,9 @@
 package reader.windows
 
+import reader.windows.ai.DemoRag
+import reader.windows.ai.Gateway
 import reader.windows.local.LocalLibrary
+import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption.CREATE_NEW
@@ -19,7 +22,13 @@ fun main(args: Array<String>) {
             |notes <document-id>
             |position <document-id> [<version> <block>]
             |export <document-id> <new-file>  export notes as Markdown
+            |ask <document-id> <search-phrase> <question>  preview and confirm demo AI evidence
+            |gui                          open the Windows desktop reader
             |""".trimMargin())
+        return
+    }
+    if (args.contentEquals(arrayOf("gui"))) {
+        openDesktopReader()
         return
     }
     try {
@@ -35,6 +44,13 @@ fun main(args: Array<String>) {
         exitProcess(1)
     } catch (_: java.sql.SQLException) {
         System.err.println("LOCAL_DATABASE_ERROR")
+        exitProcess(1)
+    } catch (failure: IllegalStateException) {
+        System.err.println(failure.message ?: "TASK_FAILED")
+        exitProcess(1)
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        System.err.println("INTERRUPTED")
         exitProcess(1)
     }
 }
@@ -75,6 +91,27 @@ private fun runCommand(args: Array<String>) {
                 }
             }
             Files.writeString(Path.of(arg(2)), body, CREATE_NEW, WRITE)
+        }
+        "ask" -> {
+            length(4)
+            require(System.getenv("READER_ALLOW_DEMO_AI") == "true") { "DEMO_AI_DISABLED" }
+            val gateway = Gateway(URI.create(System.getenv("READER_GATEWAY_URL") ?: "http://127.0.0.1:8080"),
+                requireNotNull(System.getenv("READER_ACCESS_TOKEN")) { "ACCESS_TOKEN_REQUIRED" })
+            val answer = DemoRag(library, gateway).ask(arg(1), arg(2), arg(3)) { evidence ->
+                println("Demo gateway will receive the question and this one excerpt from version ${evidence.version.take(12)}:")
+                println(evidence.text)
+                print("Type YES to send once: ")
+                System.out.flush()
+                readlnOrNull() == "YES"
+            }
+            if (answer == null) println("LOCAL_ONLY: no eligible evidence or consent not granted") else {
+                println(answer.text)
+                answer.citations.forEach { citation ->
+                    val evidence = citation.evidence
+                    println(if (evidence == null) "Citation: ${citation.status}"
+                        else "Citation: ${citation.status}; block ${evidence.ordinal}; version ${evidence.version.take(12)}")
+                }
+            }
         }
         else -> throw IllegalArgumentException("UNKNOWN_COMMAND (see help)")
     }

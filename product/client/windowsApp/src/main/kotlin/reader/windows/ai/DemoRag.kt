@@ -1,0 +1,121 @@
+package reader.windows.ai
+
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import reader.windows.local.LocalLibrary
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Duration
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+internal data class Evidence(
+    val documentId: String, val version: String, val ordinal: Int, val start: Int, val text: String,
+    val evidenceId: String = UUID.randomUUID().toString(), val locator: String = UUID.randomUUID().toString()
+)
+
+internal enum class CitationStatus { VERIFIED, STALE, INVALID }
+internal data class Citation(val reference: String, val status: CitationStatus, val evidence: Evidence?)
+internal data class Answer(val text: String, val citations: List<Citation>)
+
+internal class DemoRag(private val library: LocalLibrary, private val gateway: Gateway) {
+    fun ask(documentId: String, searchPhrase: String, question: String, approve: (Evidence) -> Boolean): Answer? {
+        require(question.isNotBlank() && question.length <= 600) { "INVALID_QUESTION" }
+        val evidence = library.search(searchPhrase, documentId).firstNotNullOfOrNull { hit ->
+            val source = hit.block.text
+            if (source.length <= 16) return@firstNotNullOfOrNull null
+            val center = source.indexOf(searchPhrase.trim(), ignoreCase = true).coerceAtLeast(0)
+            var start = (center - 40).coerceAtLeast(0)
+            val size = minOf(240, source.length - 1)
+            start = minOf(start, source.length - size)
+            if (source[start].isLowSurrogate()) start--
+            var end = start + size
+            if (end < source.length && source[end].isLowSurrogate()) end--
+            val snippet = source.substring(start, end)
+            if (snippet.isBlank() || "://" in snippet || Regex("[A-Za-z]:[\\\\/]").containsMatchIn(snippet)) null
+            else Evidence(documentId, hit.version, hit.block.ordinal, start, snippet)
+        } ?: return null
+        if (!approve(evidence)) return null
+        check(verify(evidence) == CitationStatus.VERIFIED) { "EVIDENCE_CHANGED_BEFORE_SEND" }
+        val answer = gateway.answer(question, evidence)
+        val output = answer.path("answer").textValue()
+        val references = answer.path("citationRefs")
+        check(answer.path("schemaVersion").textValue() == "1" && output != null && output.length in 1..4_000 &&
+            references.isArray && references.size() <= 10) { "INVALID_ANSWER_SCHEMA" }
+        val citations = references.map { node ->
+            if (node.textValue() == evidence.evidenceId) Citation(evidence.evidenceId, verify(evidence), evidence)
+            else Citation("unrecognized", CitationStatus.INVALID, null)
+        }.distinct()
+        return Answer(output, citations)
+    }
+
+    private fun verify(evidence: Evidence): CitationStatus {
+        val block = library.currentBlock(evidence.documentId, evidence.version, evidence.ordinal) ?: return CitationStatus.STALE
+        return if (block.text.regionMatches(evidence.start, evidence.text, 0, evidence.text.length)) CitationStatus.VERIFIED
+        else CitationStatus.INVALID
+    }
+}
+
+internal class Gateway(server: URI, private val token: String) {
+    private val mapper = ObjectMapper()
+    private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NEVER).build()
+    private val endpoint: URI
+
+    init {
+        require(server.host != null && (server.scheme == "https" || server.scheme == "http" && server.host == "127.0.0.1") &&
+            server.userInfo == null && server.fragment == null && server.query == null && server.path in setOf("", "/")) { "INVALID_GATEWAY_ORIGIN" }
+        require(token.matches(Regex("[A-Za-z0-9_-]{43}"))) { "INVALID_ACCESS_TOKEN" }
+        endpoint = server.resolve("/api/v1/ai/queries")
+    }
+
+    fun answer(question: String, evidence: Evidence): JsonNode {
+        val key = UUID.randomUUID().toString()
+        val versions = listOf(evidence.version)
+        val body = mapOf(
+            "query" to question, "taskType" to "question_answering", "outputSchemaVersion" to "1", "clientRequestId" to key,
+            "evidencePackage" to mapOf(
+                "schemaVersion" to "1", "policyVersion" to "demo-v1", "documentVersionRefs" to versions,
+                "snippets" to listOf(mapOf("evidenceId" to evidence.evidenceId, "documentVersionRef" to evidence.version,
+                    "text" to evidence.text, "locatorRef" to evidence.locator)),
+                "consentProof" to mapOf("granted" to true, "revoked" to false, "purpose" to "ai_query", "provider" to "demo",
+                    "policyVersion" to "demo-v1", "documentVersionRefs" to versions, "expiresAt" to Instant.now().plusSeconds(120).toString())
+            )
+        )
+        val created = client.send(request(endpoint, "application/json").header("Idempotency-Key", key)
+            .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(body))).build(),
+            HttpResponse.BodyHandlers.ofString())
+        check(created.statusCode() == 202) { "AI_CREATE_FAILED_${created.statusCode()}" }
+        val id = UUID.fromString(mapper.readTree(created.body()).path("queryId").asText()).toString()
+        val result = URI.create("$endpoint/$id")
+        val stream = client.sendAsync(request(URI.create("$result/events"), "text/event-stream").GET().build(), HttpResponse.BodyHandlers.discarding())
+        try {
+            stream.get(3, TimeUnit.SECONDS)
+        } catch (_: java.util.concurrent.TimeoutException) {
+            stream.cancel(true)
+        } catch (_: java.util.concurrent.ExecutionException) {
+            stream.cancel(true)
+        }
+        repeat(12) { attempt ->
+            val response = client.send(request(result, "application/json").GET().build(), HttpResponse.BodyHandlers.ofString())
+            check(response.statusCode() == 200) { "AI_RESULT_FAILED_${response.statusCode()}" }
+            val snapshot = mapper.readTree(response.body())
+            check(snapshot.path("queryId").asText() == id) { "AI_RESULT_MISMATCH" }
+            when (snapshot.path("status").textValue()) {
+                "completed" -> return snapshot.path("answerSchema")
+                "pending", "running" -> if (attempt < 11) {
+                    val seconds = response.headers().firstValue("Retry-After").orElse("1").toLongOrNull()?.coerceIn(1, 3) ?: 1
+                    Thread.sleep(seconds * 1000)
+                }
+                "failed", "cancelled" -> error("AI_QUERY_NOT_COMPLETED")
+                else -> error("INVALID_AI_STATUS")
+            }
+        }
+        error("AI_POLL_TIMEOUT")
+    }
+
+    private fun request(uri: URI, accept: String) = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5))
+        .header("Accept", accept).header("X-Contract-Version", "1").header("Authorization", "Bearer $token")
+}

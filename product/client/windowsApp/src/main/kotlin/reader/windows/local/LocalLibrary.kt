@@ -99,6 +99,12 @@ class LocalLibrary(database: Path, private val clock: Clock = Clock.systemUTC())
             JOIN content_block b ON b.version_hash=d.current_hash WHERE d.id=? ORDER BY b.ordinal""", documentId, map = ::block)
     }
 
+    internal fun currentBlock(documentId: String, version: String, ordinal: Int): Block? = storage.read { db ->
+        db.rows("""SELECT b.ordinal,b.page,b.heading,b.body FROM document d
+            JOIN content_block b ON b.version_hash=d.current_hash
+            WHERE d.id=? AND d.current_hash=? AND b.ordinal=?""", documentId, version, ordinal, map = ::block).singleOrNull()
+    }
+
     fun search(query: String, documentId: String? = null, limit: Int = 30): List<SearchHit> {
         require(query.length <= 256 && limit in 1..100) { "INVALID_SEARCH" }
         val phrase = tokenize(query)

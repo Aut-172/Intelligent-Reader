@@ -1,0 +1,150 @@
+package reader.server.ai;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+class AiResultRepositoryTest {
+    private static EmbeddedPostgres postgres;
+    private static AiResultRepository repository;
+    private static JdbcTemplate jdbc;
+    private static String previousWorkingDirectory;
+
+    @BeforeAll
+    static void startDatabase() throws Exception {
+        Path temporary = Path.of("target", "embedded-ai-test").toAbsolutePath();
+        previousWorkingDirectory = System.getProperty("ot.epg.working-dir");
+        System.setProperty("ot.epg.working-dir", temporary.toString());
+        postgres = EmbeddedPostgres.builder().setDataDirectory(
+                        temporary.resolve("data-" + UUID.randomUUID()).toFile())
+                .setLocaleConfig("locale", "C").start();
+        DataSource database = postgres.getPostgresDatabase();
+        Flyway.configure().dataSource(database).locations("classpath:db/migration").load().migrate();
+        jdbc = new JdbcTemplate(database);
+        repository = new AiResultRepository(jdbc);
+    }
+
+    @AfterAll
+    static void stopDatabase() throws Exception {
+        if (postgres != null) postgres.close();
+        if (previousWorkingDirectory == null) System.clearProperty("ot.epg.working-dir");
+        else System.setProperty("ot.epg.working-dir", previousWorkingDirectory);
+    }
+
+    @Test
+    void persistsTerminalResultAndIsolatesAccount() {
+        UUID id = UUID.randomUUID();
+        byte[] digest = new byte[32];
+        assertTrue(repository.insert(id, "account-a", "key-" + id, "req-1", digest,
+                Instant.now().plusSeconds(3600)));
+        assertFalse(repository.insert(UUID.randomUUID(), "account-a", "key-" + id, "req-1", digest,
+                Instant.now().plusSeconds(3600)));
+        assertNull(repository.get("account-b", id));
+        assertTrue(repository.start(id));
+        repository.complete(id, "{\"answer\":\"demo\",\"citationRefs\":[\"ev-1\"]}");
+        assertEquals("completed", repository.get("account-a", id).status());
+        assertEquals(3, repository.get("account-a", id).version());
+        assertTrue(repository.get("account-a", id).answerJson().contains("demo"));
+        repository.cancel("account-a", id);
+        assertEquals("completed", repository.get("account-a", id).status());
+        jdbc.update("UPDATE ai_request.query_result SET expires_at = CURRENT_TIMESTAMP - INTERVAL '1 second' "
+                + "WHERE query_id = ?", id);
+        repository.clearExpiredAnswers();
+        assertNull(repository.get("account-a", id).answerJson());
+    }
+
+    @Test
+    void recoversInterruptedWithoutResurrectingCancelled() {
+        UUID failed = UUID.randomUUID();
+        UUID cancelled = UUID.randomUUID();
+        repository.insert(failed, "account-a", "key-" + failed, "req-2", new byte[32],
+                Instant.now().plusSeconds(3600));
+        repository.insert(cancelled, "account-a", "key-" + cancelled, "req-3", new byte[32],
+                Instant.now().plusSeconds(3600));
+        repository.cancel("account-a", cancelled);
+        repository.recoverInterrupted();
+        assertEquals("INTERRUPTED", repository.get("account-a", failed).errorClass());
+        assertEquals("cancelled", repository.get("account-a", cancelled).status());
+    }
+
+    @Test
+    void httpCreatePollCancelUsesPersistedResult() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        AiQueryService service = new AiQueryService(repository, new ModelAdapter.DeterministicDemo(), mapper, true);
+        AiQueryController controller = new AiQueryController(service, new EvidenceValidator(), mapper);
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new AiErrors()).build();
+        String version = "a".repeat(64);
+        String key = "http-" + UUID.randomUUID();
+        String body = """
+                {"query":"private question","taskType":"question_answering","outputSchemaVersion":"1",
+                 "clientRequestId":"%s","evidencePackage":{"schemaVersion":"1","policyVersion":"demo-v1",
+                 "documentVersionRefs":["%s"],"snippets":[{"evidenceId":"ev-1","documentVersionRef":"%s",
+                 "text":"private excerpt","locatorRef":"page-1"}],
+                 "consentProof":{"granted":true,"revoked":false,"purpose":"ai_query","provider":"demo",
+                 "policyVersion":"demo-v1","documentVersionRefs":["%s"],"expiresAt":"%s"}}}
+                """.formatted(key, version, version, version, Instant.now().plusSeconds(600));
+        try {
+            String created = mvc.perform(post("/api/v1/ai/queries").principal(() -> "account-a")
+                    .header("Idempotency-Key", key).contentType("application/json").content(body))
+                    .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+            UUID id = UUID.fromString(mapper.readTree(created).path("queryId").asText());
+            String url = "/api/v1/ai/queries/" + id;
+            String reused = mvc.perform(post("/api/v1/ai/queries").principal(() -> "account-a")
+                    .header("Idempotency-Key", key).contentType("application/json").content(body))
+                    .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+            assertEquals(id.toString(), mapper.readTree(reused).path("queryId").asText());
+            mvc.perform(post("/api/v1/ai/queries").principal(() -> "account-a")
+                    .header("Idempotency-Key", key).contentType("application/json")
+                    .content(body.replace("private excerpt", "changed excerpt")))
+                    .andExpect(status().isConflict());
+            JsonNode finalResult = null;
+            for (int attempt = 0; attempt < 40; attempt++) {
+                finalResult = mapper.readTree(mvc.perform(get(url).principal(() -> "account-a"))
+                        .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+                if ("completed".equals(finalResult.path("status").asText())) break;
+                TimeUnit.MILLISECONDS.sleep(50);
+            }
+            assertEquals("completed", finalResult.path("status").asText());
+            assertEquals("ev-1", finalResult.path("answerSchema").path("citationRefs").get(0).asText());
+            assertFalse(repository.get("account-a", id).answerJson().contains("private"));
+            MvcResult stream = mvc.perform(get(url + "/events").principal(() -> "account-a")
+                    .accept("text/event-stream").header("Last-Event-ID", "2"))
+                    .andExpect(request().asyncStarted()).andReturn();
+            stream.getAsyncResult(3000);
+            String events = mvc.perform(asyncDispatch(stream)).andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString();
+            assertTrue(events.contains("generation.completed"));
+            assertFalse(events.contains("private"));
+            mvc.perform(get(url).principal(() -> "account-b")).andExpect(status().isNotFound());
+            mvc.perform(post(url + "/cancel").principal(() -> "account-a")
+                    .header("Idempotency-Key", "cancel-1")).andExpect(status().isOk());
+            assertEquals("completed", repository.get("account-a", id).status());
+        } finally {
+            controller.stop();
+            service.stop();
+        }
+    }
+}

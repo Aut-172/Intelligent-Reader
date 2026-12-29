@@ -14,3 +14,5 @@ dependencies {
 }
 
 application { mainClass.set("reader.windows.ReaderCliKt") }
+
+tasks.named<JavaExec>("run") { standardInput = System.`in` }
