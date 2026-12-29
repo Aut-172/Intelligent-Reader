@@ -1,0 +1,145 @@
+package reader.server.identitysync;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
+    "reader.sync.cursor-secret=sync-deletion-test-cursor-secret-local-only"
+})
+class SyncDeletionTest {
+    private static EmbeddedPostgres postgres;
+
+    @Autowired private JdbcTemplate jdbc;
+    @Autowired private ObjectMapper mapper;
+    @Autowired private SyncService sync;
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) {
+        try {
+            postgres = EmbeddedPostgres.builder().setLocaleConfig("locale", "C").start();
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+        registry.add("spring.datasource.url", () -> postgres.getJdbcUrl("postgres", "postgres"));
+        registry.add("spring.datasource.username", () -> "postgres");
+        registry.add("spring.datasource.password", () -> "");
+    }
+
+    @AfterAll
+    static void closeDatabase() throws IOException {
+        if (postgres != null) postgres.close();
+    }
+
+    @Test
+    void propagatesDeletionAndDoesNotReviveItOnReplayOrStaleEdit() {
+        UUID account = newAccount();
+        UUID entity = UUID.randomUUID();
+        var writer = peer();
+        var offlinePeer = peer();
+        var create = upsert(writer, entity, 0, 1);
+        var created = sync.push(account, writer.session(), writer.device(), "create-note", create);
+        var beforeDelete = sync.pull(account, offlinePeer.session(), null, 1);
+        assertThat(beforeDelete.changes()).singleElement().satisfies(change -> {
+            assertThat(change.entityId()).isEqualTo(entity);
+            assertThat(change.revision()).isEqualTo(1);
+            assertThat(change.deleted()).isFalse();
+        });
+
+        delete(account, writer, entity);
+        assertThat(sync.push(account, writer.session(), writer.device(), "create-note", create)).isEqualTo(created);
+        assertConflict("REVISION_CONFLICT", () -> sync.push(account, offlinePeer.session(), offlinePeer.device(),
+                "offline-edit", upsert(offlinePeer, entity, 1, 1)));
+
+        var afterDelete = sync.pull(account, offlinePeer.session(), beforeDelete.nextCursor(), 1);
+        assertDeletion(afterDelete, entity);
+        assertThat(sync.pull(account, offlinePeer.session(), afterDelete.nextCursor(), 1).changes()).isEmpty();
+        assertRetained(account, entity);
+    }
+
+    @Test
+    void oldEpochRequiresRebaseAndReplayStillDeliversTheDeletion() {
+        UUID account = newAccount();
+        UUID entity = UUID.randomUUID();
+        var writer = peer();
+        var offlinePeer = peer();
+        sync.push(account, writer.session(), writer.device(), "create-note", upsert(writer, entity, 0, 1));
+        var beforeDelete = sync.pull(account, offlinePeer.session(), null, 1);
+        delete(account, writer, entity);
+        jdbc.update("UPDATE identity_sync.account SET sync_epoch=2 WHERE id=?", account);
+
+        assertConflict("REBASE_REQUIRED", () -> sync.pull(account, offlinePeer.session(), beforeDelete.nextCursor(), 1));
+        assertConflict("EPOCH_MISMATCH", () -> sync.push(account, offlinePeer.session(), offlinePeer.device(),
+                "offline-edit", upsert(offlinePeer, entity, 1, 1)));
+        var firstPage = sync.pull(account, offlinePeer.session(), null, 1);
+        assertThat(firstPage.syncEpoch()).isEqualTo(2);
+        assertThat(firstPage.changes()).extracting(SyncContract.Change::deleted).containsExactly(false);
+        assertDeletion(sync.pull(account, offlinePeer.session(), firstPage.nextCursor(), 1), entity);
+        assertConflict("REVISION_CONFLICT", () -> sync.push(account, offlinePeer.session(), offlinePeer.device(),
+                "restamped-edit", upsert(offlinePeer, entity, 1, 2)));
+        assertRetained(account, entity);
+    }
+
+    private UUID newAccount() {
+        UUID account = UUID.randomUUID();
+        jdbc.update("INSERT INTO identity_sync.account (id,login_name,password_hash) VALUES (?,?,?)",
+                account, account.toString(), "unused-service-test-password-hash");
+        return account;
+    }
+
+    private SyncContract.Push upsert(Peer peer, UUID entity, long revision, long epoch) {
+        return new SyncContract.Push(peer.device(), epoch, revision, List.of(new SyncContract.Operation(
+                UUID.randomUUID(), "SHORT_NOTE", entity, "UPSERT", revision, epoch, 1,
+                mapper.createObjectNode().put("documentVersionHash", "a".repeat(64)).put("text", "Synthetic note"),
+                Instant.now())));
+    }
+
+    private void delete(UUID account, Peer peer, UUID entity) {
+        var operation = new SyncContract.Operation(UUID.randomUUID(), "SHORT_NOTE", entity, "DELETE", 1L, 1L,
+                1, null, Instant.now());
+        var result = sync.push(account, peer.session(), peer.device(), "delete-note",
+                new SyncContract.Push(peer.device(), 1L, 1L, List.of(operation)));
+        assertThat(result.confirmedRevision()).isEqualTo(2);
+    }
+
+    private static void assertDeletion(SyncContract.ChangeBatch batch, UUID entity) {
+        assertThat(batch.serverRevision()).isEqualTo(2);
+        assertThat(batch.changes()).singleElement().satisfies(change -> {
+            assertThat(change.entityType()).isEqualTo("SHORT_NOTE");
+            assertThat(change.entityId()).isEqualTo(entity);
+            assertThat(change.revision()).isEqualTo(2);
+            assertThat(change.deleted()).isTrue();
+            assertThat(change.payload()).isEqualTo(com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode());
+        });
+    }
+
+    private void assertRetained(UUID account, UUID entity) {
+        assertThat(jdbc.queryForObject("SELECT revision FROM identity_sync.tombstone WHERE account_id=? AND entity_id=?",
+                Long.class, account, entity)).isEqualTo(2L);
+    }
+
+    private static void assertConflict(String code, Runnable action) {
+        var failure = assertThrows(SyncFailure.class, action::run);
+        assertThat(failure.code()).isEqualTo(code);
+        assertThat(failure.status()).isEqualTo(HttpStatus.CONFLICT);
+    }
+
+    private static Peer peer() { return new Peer(UUID.randomUUID(), UUID.randomUUID()); }
+
+    private record Peer(UUID session, UUID device) {}
+}
