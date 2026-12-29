@@ -3,10 +3,14 @@ package reader.androidapp
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.Spannable
+import android.text.SpannableString
+import android.text.style.BackgroundColorSpan
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -37,9 +41,13 @@ class MainActivity : Activity() {
     private lateinit var pages: LinearLayout
     private lateinit var pageLabel: TextView
     private lateinit var selection: TextView
+    private lateinit var contentScroll: ScrollView
     private lateinit var noteList: LinearLayout
     private lateinit var hits: LinearLayout
     private lateinit var query: EditText
+    private lateinit var searchScope: Button
+    private var searchLibrary = false
+    private var searchGeneration = 0
     private lateinit var noteInput: EditText
     private var current: LocalDocument? = null
     private var blocks: List<TextBlock> = emptyList()
@@ -75,10 +83,17 @@ class MainActivity : Activity() {
         title = label("")
         content.addView(title)
         query = EditText(this).apply {
-            hint = "在当前文档中搜索"
+            hint = "搜索 TXT / Markdown（最多 100 字）"
             setSingleLine(true)
         }
         content.addView(query)
+        searchScope = button("范围：当前文档（点按切换）") {
+            searchLibrary = !searchLibrary
+            searchGeneration++
+            searchScope.text = if (searchLibrary) "范围：文档库（最近 20 篇，点按切换）" else "范围：当前文档（点按切换）"
+            hits.removeAllViews()
+        }
+        content.addView(searchScope)
         content.addView(button("搜索") { search() })
         hits = column(content)
         pageLabel = label("")
@@ -95,7 +110,8 @@ class MainActivity : Activity() {
         content.addView(noteInput)
         content.addView(button("保存笔记") { saveNote() })
         content.addView(button("导出当前文档笔记…") { chooseExportDestination() })
-        setContentView(ScrollView(this).apply { addView(content) })
+        contentScroll = ScrollView(this).apply { addView(content) }
+        setContentView(contentScroll)
     }
 
     override fun onStart() {
@@ -267,9 +283,11 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun open(document: LocalDocument) {
+    private fun open(document: LocalDocument, target: SearchHit? = null) {
+        val generation = ++searchGeneration
         status.text = "正在打开 ${document.title}…"
         perform({ Triple(library.blocks(document), library.notes(document), library.readingPosition(document)) }) { result ->
+            if (generation != searchGeneration) return@perform
             current = document
             blocks = result.first
             notes = result.second
@@ -279,9 +297,12 @@ class MainActivity : Activity() {
             noteList.removeAllViews()
             hits.removeAllViews()
             query.text.clear()
-            val position = restoreBlockIndex(blocks, result.third)
+            val position = restoreBlockIndex(blocks, target?.ordinal ?: result.third)
             showPage((position ?: 0) / PAGE_SIZE)
-            if (position != null) select(blocks[position])
+            if (position != null) {
+                if (target != null) read(blocks[position], target) else select(blocks[position])
+            }
+            if (target != null && position != null) scrollToSelection()
             status.text = "已打开；共 ${blocks.size} 段"
         }
     }
@@ -301,31 +322,60 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun read(block: TextBlock) {
+    private fun read(block: TextBlock, hit: SearchHit? = null) {
         val document = current ?: return
-        select(block)
+        select(block, hit)
         perform({ library.saveReadingPosition(document, block.ordinal) }) { }
     }
 
-    private fun select(block: TextBlock) {
+    private fun select(block: TextBlock, hit: SearchHit? = null) {
         selectedOrdinal = block.ordinal
-        selection.text = "段落 ${block.ordinal}${block.heading?.let { " · $it" } ?: ""}\n" +
+        val prefix = "段落 ${block.ordinal}${block.heading?.let { " · $it" } ?: ""}\n"
+        val content = prefix +
             block.text.take(DISPLAY_LIMIT) +
             if (block.text.length > DISPLAY_LIMIT) "\n…内容过长，显示前 $DISPLAY_LIMIT 字；搜索仍覆盖全文" else ""
+        selection.text = SpannableString(content).apply {
+            if (hit != null && hit.offset >= 0 && hit.offset + hit.length <= minOf(block.text.length, DISPLAY_LIMIT)) {
+                setSpan(BackgroundColorSpan(Color.YELLOW), prefix.length + hit.offset,
+                    prefix.length + hit.offset + hit.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
         noteList.removeAllViews()
         val matching = notes.filter { it.ordinal == block.ordinal }
         if (matching.isEmpty()) noteList.addView(label("此段落暂无笔记"))
         matching.forEach { note -> noteList.addView(label("• ${note.body}")) }
     }
 
+    private fun scrollToSelection() {
+        contentScroll.post { contentScroll.smoothScrollTo(0, selection.top) }
+    }
+
     private fun search() {
-        val document = current ?: run { status.text = "请先打开文档"; return }
         val needle = query.text.toString().trim()
         if (needle.isEmpty()) { status.text = "请输入搜索词"; return }
+        if (needle.length > 100) { status.text = "搜索词最多 100 字"; return }
+        val generation = ++searchGeneration
+        if (searchLibrary) {
+            status.text = "正在离线扫描本地文档…"
+            perform({ library.searchDocuments(needle) }) { result ->
+                if (generation != searchGeneration) return@perform
+                hits.removeAllViews()
+                if (result.hits.isEmpty()) hits.addView(label("扫描范围内没有匹配段落"))
+                result.hits.forEach { item ->
+                    hits.addView(button("${item.document.title} · ${item.hit.ordinal} · ${item.hit.excerpt}") {
+                        open(item.document, item.hit)
+                    })
+                }
+                status.text = "离线扫描 ${result.scanned} 篇，展示 ${result.hits.size} 个匹配段落（最近 20 篇、最多 8 MiB / 30 条）" +
+                    if (result.incomplete) "；受限或跳过文档，结果不完整" else ""
+            }
+            return
+        }
+        val document = current ?: run { status.text = "请先打开文档"; return }
         val snapshot = blocks
         status.text = "正在本地搜索…"
         perform({ LocalSearch.find(snapshot.map { SearchBlock(it.ordinal, it.text) }, needle) }) { results ->
-            if (current?.id != document.id) return@perform
+            if (generation != searchGeneration || current?.id != document.id) return@perform
             hits.removeAllViews()
             if (results.isEmpty()) hits.addView(label("没有匹配段落"))
             results.forEach { hit ->
@@ -333,7 +383,8 @@ class MainActivity : Activity() {
                     val index = blocks.indexOfFirst { it.ordinal == hit.ordinal }
                     if (index >= 0) {
                         showPage(index / PAGE_SIZE)
-                        read(blocks[index])
+                        read(blocks[index], hit)
+                        scrollToSelection()
                     }
                 })
             }

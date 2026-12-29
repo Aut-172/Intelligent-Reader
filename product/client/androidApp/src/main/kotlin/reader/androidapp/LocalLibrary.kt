@@ -217,6 +217,49 @@ class LocalLibrary internal constructor(
         return TextParser.parse(file.readText(Charsets.UTF_8).removePrefix("\uFEFF"), document.markdown)
     }
 
+    fun searchDocuments(query: String): DocumentSearchResult {
+        val needle = query.trim()
+        if (needle.isEmpty() || needle.length > 100) throw UserFacingFailure("搜索词须为 1–100 字")
+        val candidates = readableDatabase.rawQuery(
+            "SELECT id, title, markdown, fingerprint FROM documents ORDER BY created_at DESC, id DESC LIMIT 21", null,
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(LocalDocument(cursor.getString(0), cursor.getString(1), cursor.getInt(2) != 0, cursor.getString(3)))
+                }
+            }
+        }
+        val hits = mutableListOf<DocumentSearchHit>()
+        var scanned = 0
+        var remainingBytes = MAX_SEARCH_BYTES
+        var incomplete = candidates.size > MAX_SEARCH_DOCUMENTS
+        for (document in candidates.take(MAX_SEARCH_DOCUMENTS)) {
+            if (hits.size == MAX_SEARCH_HITS) { incomplete = true; break }
+            val file = snapshot(document.id)
+            val size = file.length()
+            if (!file.isFile || size <= 0 || size > remainingBytes) {
+                incomplete = true
+                continue
+            }
+            try {
+                val bytes = file.inputStream().use { input ->
+                    ByteArrayOutputStream().use { output ->
+                        copyImportBytes(input, output, remainingBytes)
+                        output.toByteArray()
+                    }
+                }
+                remainingBytes -= bytes.size
+                scanned++
+                val blocks = TextParser.parse(bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF"), document.markdown)
+                hits += LocalSearch.find(blocks.map { SearchBlock(it.ordinal, it.text) }, needle, MAX_SEARCH_HITS - hits.size)
+                    .map { DocumentSearchHit(document, it) }
+            } catch (_: IOException) {
+                incomplete = true
+            }
+        }
+        return DocumentSearchResult(hits, scanned, incomplete || hits.size == MAX_SEARCH_HITS)
+    }
+
     fun notes(document: LocalDocument): List<LocalNote> = notesFor(document.id)
 
     private fun notesFor(documentId: String): List<LocalNote> = readableDatabase.rawQuery(
@@ -376,6 +419,9 @@ class LocalLibrary internal constructor(
         private val SNAPSHOT_NAME = Regex("[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\\.(txt|tmp)")
         private val EXPORT_SNAPSHOT_NAME = Regex("[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\\.(md|tmp)")
         private const val MAX_EXPORT_BYTES = 4 * 1024 * 1024
+        private const val MAX_SEARCH_DOCUMENTS = 20
+        private const val MAX_SEARCH_BYTES = 8 * 1024 * 1024
+        private const val MAX_SEARCH_HITS = 30
         private const val EXPORT_TASKS_SCHEMA = """CREATE TABLE export_tasks (
             id TEXT NOT NULL PRIMARY KEY,
             note_count INTEGER NOT NULL,
