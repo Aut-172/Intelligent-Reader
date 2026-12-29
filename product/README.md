@@ -24,7 +24,9 @@ gradle -p product/client :shared:jvmTest :windowsApp:test :windowsApp:installDis
 gradle -p product/client :windowsApp:run --args='gui'
 ```
 
-分发包入口为 `product/client/windowsApp/build/install/windowsApp/bin/windowsApp.bat`；运行 `help` 查看 CLI。默认库为 `%LOCALAPPDATA%/IntelligentReader/reader.db`，可用 `READER_LOCAL_DB` 指向独立测试库。CLI `import` 后执行 `process`；也可在界面中导入或刷新时处理待执行任务。GUI 支持导入、阅读、检索和笔记；选中文档后点 `Export notes`，可将该文档的笔记保存为 UTF-8 Markdown，不覆盖已有文件。在正文点选目标段落，按 `Save position` 保存；再次打开同一文档后按 `Resume` 返回该段，旧版本位置不会用于定位。搜索默认在选中文档中进行；勾选 `All documents` 搜索全库，在结果中选一项跳转至原文段落。文档版本已变更时，需刷新并重新搜索（PV-W22）。选中文档后可用 `Replace version` 显式更换版本，旧位置和笔记不迁移到新版本；并发换版时需刷新后重新确认（PV-W23）。演示问答使用 CLI，CLI 原有版本、位置与导出命令仍可用。
+分发包入口为 `product/client/windowsApp/build/install/windowsApp/bin/windowsApp.bat`；运行 `help` 查看 CLI。默认库为 `%LOCALAPPDATA%/IntelligentReader/reader.db`，可用 `READER_LOCAL_DB` 指向独立测试库。CLI `import` 后执行 `process`；也可在界面中导入或刷新时处理待执行任务。GUI 支持导入、阅读、检索和笔记；选中文档后点 `Export notes`，可将该文档的笔记保存为 UTF-8 Markdown，不覆盖已有文件。在正文点选目标段落，按 `Save position` 保存；再次打开同一文档后按 `Resume` 返回该段，旧版本位置不会用于定位。搜索默认在选中文档中进行；勾选 `All documents` 搜索全库，在结果中选一项跳转至原文段落。文档版本已变更时，需刷新并重新搜索（PV-W22）。选中文档后可用 `Replace version` 显式更换版本，旧位置和笔记不迁移到新版本；并发换版时需刷新后重新确认（PV-W23）。CLI 原有版本、位置与导出命令仍可用。
+
+本地演示网关按下文启用后，选中文档并点 `Demo ask`。输入检索词和问题后，界面预览问题与当前版本的一条摘录；确认后才提交，并展示答案、端侧引用核验状态和查询 ID。桌面入口仅接受 `http://127.0.0.1` 上的网关（默认端口 8080），不使用代理、不跟随重定向。演示默认关闭，日常本地检索不要求启动网关；真实模型接入状态不变（PV-W25）。
 
 Windows 演示问答的 SSE 等待超出 3 秒会关闭本地流并轮询最终结果；调用线程被中断时不继续轮询，也不自动发送取消请求（PV-W04）。服务端受理后 CLI 会立即显示查询 ID；如需停止服务端演示任务，在另一终端沿用相同网关和已授权会话，运行 `windowsApp.bat ask cancel <query-id>`。取消只发送查询 ID，不重发问题或摘录。返回 `cancelled` 才确认已取消；`completed` 表示答案已先完成，`failed` 表示任务已失败；`AI_CANCEL_UNCONFIRMED` 不表示已取消（PV-W07）。独立的本地检索不受影响。
 
@@ -92,6 +94,8 @@ Android 单元测试与 debug APK 编译已在本机验证，产物位于 `clien
 笔记导出使用 SQLite V4 的持久队列：先保存私有 Markdown 快照，再选择具有持久写入授权的 SAF 目标；WorkManager 交付，结果不确定时不自动重写目标。新版流程通过导出单测和两个 APK 构建，设备验收待补（PV-A21）。
 
 在 Android 阅读界面点按「范围」切换当前文档与文档库。文档库搜索离线扫描最近 20 篇 TXT / Markdown，最多读取 8 MiB 并显示 30 条结果；受限时提示不完整。点结果跳到相应段落，不涉及 PDF 或持久全文索引（PV-A22）。
+
+选中 Android 正文段落后，可在该段的已保存笔记旁点「编辑笔记」。保存只更新正文，保留原笔记 ID、文档与段落；若原正文已变化或笔记已不存在，不覆盖。后续新建的导出快照读取更新后的正文，已经生成的快照保持不变（PV-A23）。
 
 ## 持续集成
 
