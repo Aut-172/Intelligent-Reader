@@ -35,7 +35,7 @@ mvn -B -f product/server/pom.xml verify
 java -jar product/server/target/reader-server-0.1.0-SNAPSHOT.jar
 ```
 
-测试启动临时 PostgreSQL，不需要 Docker，须具备运行该数据库的权限。Windows 上建议将仓库检出到 ASCII 路径，避免 PostgreSQL 测试二进制路径编码问题。本轮在 PostgreSQL 14.20 验证 Flyway V1–V3、HTTP 登录、重复 push/pull、SSE/最终查询以及任务租约失效后的恢复。
+测试启动临时 PostgreSQL，不需要 Docker，须具备运行该数据库的权限。Windows 上建议将仓库检出到 ASCII 路径，避免 PostgreSQL 测试二进制路径编码问题。本轮在 PostgreSQL 14.20 验证 Flyway V1–V4、HTTP 登录、重复 push/pull、SSE/最终查询、任务租约失效后的恢复以及合成试点的预算预占。
 
 实际运行前，准备空的 PostgreSQL 数据库并以开发专用角色运行迁移，设置 `READER_DB_URL`、`READER_DB_USER`、`READER_DB_PASSWORD` 和稳定随机的 `READER_SYNC_CURSOR_SECRET`（至少 32 UTF-8 字节）。默认仅绑定 `127.0.0.1:8080`。可用 `READER_DEV_ACCOUNT_ID`、`READER_DEV_LOGIN`、`READER_DEV_PASSWORD_HASH` 预置一个本地联调账号（UUID、登录名、BCrypt 哈希；无默认凭据）。服务端没有注册流程，请勿在生产或公共网络部署。
 
@@ -44,6 +44,8 @@ java -jar product/server/target/reader-server-0.1.0-SNAPSHOT.jar
 - AI 演示默认关闭。仅在本地联调时配置服务端 `READER_AI_DEMO_ENABLED=true`，客户端 `READER_ALLOW_DEMO_AI=true`、`READER_ACCESS_TOKEN` 和可选 `READER_GATEWAY_URL`。完成本地索引后运行 `windowsApp.bat ask <document-id> <search-phrase> <question>`，核对预览后输入 `YES` 才发送一个短片段。默认是环回 HTTP，非环回必须 HTTPS；客户端不跟随重定向。演示适配器不调用外部模型。
 - `POST /api/v1/ai/queries` 创建请求；`GET /api/v1/ai/queries/{queryId}/events` 提供状态事件；`GET /api/v1/ai/queries/{queryId}` 返回固化结果，`POST …/{queryId}/cancel` 用于取消。不将事件当作最终答案。演示不持久化问题或原证据，服务重启后明确失败而不是重新外发。
 - `READER_AUDIT_RETENTION_DAYS=0`（默认）不启用审计清理。只有确认保留策略后才设正值；它不决定同步 tombstone 的期限。
+
+真实模型试点目前只有额度组件：V4 默认关闭，`SyntheticPilotBudgetTest` 使用临时数据库验证 `SyntheticPilotBudget`。100 次 / USD 2 的累计硬上限基于每次最大 token 用量和已核验价格预占；保留已提交的额度，不因上层任务失败而退回。账本仅记录内部尝试 ID、金额和时间，不接收证据，也未连到 AI 接口或供应方。不要在应用数据库中手工启用、清空或用旧备份重置账本。专用项目、实际定价/数据政策、真实适配器与端到端拦截仍须验收，仅允许合成样本。见[开发决策 RD-04](../docs/开发追踪/01-产品开发决策记录.md)。
 
 ### Windows 进度同步试点
 
