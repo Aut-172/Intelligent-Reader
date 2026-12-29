@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private lateinit var contentScroll: ScrollView
     private lateinit var noteList: LinearLayout
     private lateinit var noteIndex: LinearLayout
+    private lateinit var outline: LinearLayout
     private lateinit var hits: LinearLayout
     private lateinit var query: EditText
     private lateinit var searchScope: Button
@@ -57,6 +58,9 @@ class MainActivity : Activity() {
     private var selectedOrdinal: Int? = null
     private var noteGeneration = 0
     private var noteIndexGeneration = 0
+    private var outlineGeneration = 0
+    private var openGeneration = 0
+    private var openingDocument = false
     private var page = 0
     private var pendingExportTaskId: String? = null
 
@@ -100,6 +104,8 @@ class MainActivity : Activity() {
         content.addView(searchScope)
         content.addView(button("搜索") { search() })
         hits = column(content)
+        content.addView(button("查看当前文档目录（最多 30 个标题）") { showOutline() })
+        outline = column(content)
         pageLabel = label("")
         content.addView(pageLabel)
         val navigation = column(content)
@@ -291,11 +297,18 @@ class MainActivity : Activity() {
 
     private fun open(document: LocalDocument, target: SearchHit? = null) {
         val generation = ++searchGeneration
+        val openRequest = ++openGeneration
+        outlineGeneration++
+        openingDocument = true
+        outline.removeAllViews()
         noteGeneration++
         noteIndexGeneration++
         noteIndex.removeAllViews()
         status.text = "正在打开 ${document.title}…"
-        perform({ Triple(library.blocks(document), library.notes(document), library.readingPosition(document)) }) { result ->
+        perform({ Triple(library.blocks(document), library.notes(document), library.readingPosition(document)) }, {
+            if (openRequest == openGeneration) openingDocument = false
+        }) { result ->
+            if (openRequest == openGeneration) openingDocument = false
             if (generation != searchGeneration) return@perform
             current = document
             blocks = result.first
@@ -330,6 +343,38 @@ class MainActivity : Activity() {
             val preview = listOfNotNull(block.heading, block.text.replace('\n', ' ').take(80)).joinToString(" · ")
             pages.addView(button("${block.ordinal} · $preview") { read(block) })
         }
+    }
+
+    private fun showOutline() {
+        if (openingDocument) { status.text = "正在打开文档，请稍候"; return }
+        val document = current ?: run { status.text = "请先打开文档"; return }
+        val generation = ++outlineGeneration
+        val entries = markdownOutline(blocks, document.markdown)
+        outline.removeAllViews()
+        if (entries.isEmpty()) {
+            outline.addView(label("当前文档没有可定位的 Markdown 标题"))
+            return
+        }
+        entries.take(OUTLINE_LIMIT).forEach { entry ->
+            outline.addView(button("段落 ${entry.ordinal} · ${entry.heading?.take(80)}") {
+                if (generation != outlineGeneration || current != document || openingDocument) {
+                    status.text = "文档已变化，请重新查看目录"
+                    return@button
+                }
+                val index = restoreBlockIndex(blocks, entry.ordinal)
+                if (index == null || blocks[index] != entry ||
+                    !markdownOutline(blocks, document.markdown).contains(entry)) {
+                    status.text = "目录或段落已变化，请重新查看目录"
+                    outline.removeAllViews()
+                    return@button
+                }
+                showPage(index / PAGE_SIZE)
+                read(blocks[index])
+                scrollToSelection()
+                status.text = "已定位到段落 ${entry.ordinal}"
+            })
+        }
+        if (entries.size > OUTLINE_LIMIT) outline.addView(label("仅显示前 $OUTLINE_LIMIT 个标题"))
     }
 
     private fun read(block: TextBlock, hit: SearchHit? = null) {
@@ -591,8 +636,20 @@ class MainActivity : Activity() {
         private const val EXPORT_TASK_ID = "export_task_id"
         private const val PAGE_SIZE = 20
         private const val DISPLAY_LIMIT = 12_000
+        private const val OUTLINE_LIMIT = 30
     }
 }
 
 internal fun restoreBlockIndex(blocks: List<TextBlock>, savedOrdinal: Int?): Int? =
     savedOrdinal?.let { ordinal -> blocks.indexOfFirst { it.ordinal == ordinal }.takeIf { it >= 0 } }
+
+internal fun markdownOutline(blocks: List<TextBlock>, markdown: Boolean): List<TextBlock> {
+    if (!markdown) return emptyList()
+    var previousHeading: String? = null
+    return blocks.asSequence().filter { block ->
+        val heading = block.heading
+        val changed = heading != previousHeading
+        previousHeading = heading
+        heading != null && changed
+    }.take(31).toList()
+}
