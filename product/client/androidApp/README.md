@@ -6,7 +6,7 @@
 
 文档库、分块阅读、当前文档文本搜索和按块笔记均离线运行；APK 不申请 `INTERNET` 或宽泛文件权限。WorkManager 合并了本机调度相关权限，导入任务没有网络约束。删除应用会删除应用私有数据；当前没有已导入文档的应用内删除、备份、同步、PDF、OCR、AI 或跨文档索引。API 34 模拟器和荣耀 60（Android 14 / API 34）真机均已完成 `LocalImportDeviceTest` 4/4；真机另完成合成 Markdown 导入、强停重开、SAF 导出、无效 UTF-8 文件拒绝和超 10 MiB 文件拒绝。低存储调度、硬断电和其他真实设备差异仍待验收。
 
-点击正文段落或搜索结果会保存本机阅读位置。再次从文档库打开同一快照时，恢复对应段落和所在分组；未保存、指纹不符或段落找不到时从第一组打开。SQLite V3 支持从 V1/V2 就地添加缺失的续读表和导入任务表；不重写原有文档与笔记。API 34 模拟器和荣耀 60 真机均验证应用进程强停后的文档、笔记与阅读位置保留；同签名覆盖升级保留仍以模拟器 PV-A06 为证据，跨设备差异仍需验收（PV-A02、PV-A04、PV-A08、PV-A09）。
+点击正文段落或搜索结果会保存本机阅读位置。再次从文档库打开同一快照时，恢复对应段落和所在分组；未保存、指纹不符或段落找不到时从第一组打开。SQLite V3 支持从 V1/V2 就地添加缺失的续读表和导入任务表；不重写原有文档与笔记。API 34 模拟器和荣耀 60 真机均验证强停重开后的资料保留及同签名 debug APK 覆盖升级后的文档、笔记与阅读位置保留（PV-A06、PV-A09、PV-A12）；不代表 release 签名或其他设备已验收。
 
 打开有已保存笔记的文档，点击「导出当前文档笔记…」，在系统选择器新建 UTF-8 Markdown。只写笔记正文与段落序号，不自动附带原文、路径、指纹或阅读位置。若要离线保留，请选本机目录；选择其他提供方时，文件由该提供方处理。取消选择不写入，写入失败时目标可能留下不完整文件，本机笔记不受影响。目前是单次导出，不会在进程终止后自动重试；API 34 模拟器和荣耀 60 真机均验证保存到 Downloads 的 SAF 导出结果（PV-A03、PV-A07、PV-A09）。
 
@@ -20,6 +20,16 @@ gradle -p product/client -Pandroid :androidApp:connectedDebugAndroidTest
 ```
 
 设备测试 `LocalImportDeviceTest` 使用分别命名的临时数据库和快照目录，不清理实际文档库。预期 4 项：V1/V2 数据库迁移保留已有资料、取消后迟到执行不发布、失败可重试、重开及重复执行只发布一次。这些用例测试 Android SQLite 和文件，不替代 APK 覆盖安装、系统调度或 SAF 验收。
+
+若 `connectedDebugAndroidTest` 在安装阶段被 MagicOS 拦截，可在获准的测试设备上解锁并保持亮屏，从仓库根单独安装缺失的 debug 应用及测试 APK，确认设备端提示，再直接运行 runner，避免 Gradle 重新安装。`$serial` 为 `adb devices -l` 显示的测试设备序列号：
+
+```powershell
+adb -s $serial install -r product/client/androidApp/build/outputs/apk/debug/androidApp-debug.apk
+adb -s $serial install -r product/client/androidApp/build/outputs/apk/androidTest/debug/androidApp-debug-androidTest.apk
+adb -s $serial shell am instrument -w -r -e class reader.androidapp.LocalImportDeviceTest reader.androidapp.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+两个 APK 都已安装且版本匹配时，只需执行最后一行。以 runner 的 `OK (4 tests)` 为通过依据；安装失败时没有产生用例结果（PV-A10、PV-A11）。
 
 在同一设备另做以下检查，只用合成文本：
 
