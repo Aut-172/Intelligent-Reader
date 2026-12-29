@@ -9,6 +9,9 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -103,6 +106,53 @@ class SyncDeletionTest {
         assertThat(batch.serverRevision()).isEqualTo(1);
         assertThat(batch.changes()).extracting(SyncContract.Change::entityId).containsExactly(entity);
         assertThat(sync.pull(account, newSession, batch.nextCursor(), 1).changes()).isEmpty();
+    }
+
+    @Test
+    void concurrentSessionsReplayOneCommittedPush() throws Exception {
+        UUID account = newAccount(jdbc);
+        UUID entity = UUID.randomUUID();
+        var writer = peer();
+        var secondSession = UUID.randomUUID();
+        var request = upsert(writer, entity, 0, 1);
+        var ready = new CountDownLatch(2);
+        var start = new CountDownLatch(1);
+        var callers = Executors.newFixedThreadPool(2);
+        SyncContract.PushResult first;
+        SyncContract.PushResult second;
+        try {
+            var firstCall = callers.submit(() -> {
+                ready.countDown();
+                if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("First push was not released");
+                return sync.push(account, writer.session(), writer.device(), "concurrent-note", request);
+            });
+            var secondCall = callers.submit(() -> {
+                ready.countDown();
+                if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("Second push was not released");
+                return sync.push(account, secondSession, writer.device(), "concurrent-note", request);
+            });
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            first = firstCall.get(10, TimeUnit.SECONDS);
+            second = secondCall.get(10, TimeUnit.SECONDS);
+        } finally {
+            callers.shutdownNow();
+        }
+
+        assertThat(first.operationResults()).containsExactly(
+                new SyncContract.OperationResult(request.operations().getFirst().operationId(), 1));
+        assertThat(second.operationResults()).isEqualTo(first.operationResults());
+        assertThat(first.confirmedRevision()).isEqualTo(1);
+        assertThat(second.confirmedRevision()).isEqualTo(1);
+        var firstPull = sync.pull(account, writer.session(), first.nextCursor(), 100);
+        var secondPull = sync.pull(account, secondSession, second.nextCursor(), 100);
+        assertThat(firstPull.serverRevision()).isEqualTo(1);
+        assertThat(firstPull.changes()).extracting(SyncContract.Change::entityId).containsExactly(entity);
+        assertThat(secondPull.changes()).isEqualTo(firstPull.changes());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM identity_sync.push_request_result WHERE account_id=?",
+                Long.class, account)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM identity_sync.idempotency_result WHERE account_id=?",
+                Long.class, account)).isEqualTo(1);
     }
 
     @Test
