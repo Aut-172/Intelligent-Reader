@@ -315,15 +315,67 @@ class ProgressSyncTest {
         assertEquals(2L, sync.pull().checkpoint.epoch)
     }
 
+    @Test fun expiredCursorLeavesTheLastCheckpointAndTombstoneUntouched() {
+        val entity = UUID.randomUUID().toString()
+        val tombstone = RemoteProgress(entity, 2, null, null, true)
+        val previous = ProgressBatch(Checkpoint(5, 2, "cursor-before-expiry"), listOf(tombstone))
+        val remote = Stub().also { it.batch = previous }
+        val sync = ProgressSync(database, "gateway/session", device, remote)
+        sync.pull()
+        val observedBeforeExpiry = sync.observed()
+
+        remote.pullFailure = SyncRejected("CURSOR_EXPIRED", true)
+        val rejected = assertFailsWith<SyncRejected> { sync.pull() }
+        assertEquals("CURSOR_EXPIRED", rejected.code)
+        assertEquals(observedBeforeExpiry, sync.observed())
+
+        remote.pullFailure = null
+        remote.onPull = { cursor ->
+            assertEquals("cursor-before-expiry", cursor)
+            previous
+        }
+        assertEquals(previous, sync.pull())
+        assertEquals(observedBeforeExpiry, sync.observed())
+    }
+
+    @Test fun recoveryGateRefusalDoesNotStartReplayOrChangeTheLocalSnapshot() {
+        val entity = UUID.randomUUID().toString()
+        val tombstone = RemoteProgress(entity, 2, null, null, true)
+        val previous = ProgressBatch(Checkpoint(5, 2, "before-recovery"), listOf(tombstone))
+        val remote = Stub().also { it.batch = previous }
+        val sync = ProgressSync(database, "gateway/session", device, remote)
+        sync.pull()
+        val observedBeforeRecovery = sync.observed()
+        var replayStarted = false
+        remote.onPull = {
+            replayStarted = true
+            error("replay must not start while recovery is closed")
+        }
+        remote.validationFailure = SyncRejected("SYNC_RECOVERY_CLOSED", false)
+
+        val rejected = assertFailsWith<SyncRejected> { sync.rebase() }
+
+        assertEquals("SYNC_RECOVERY_CLOSED", rejected.code)
+        assertFalse(replayStarted)
+        assertEquals(observedBeforeRecovery, sync.observed())
+        remote.validationFailure = null
+        remote.onPull = null
+        assertEquals(previous, sync.pull())
+    }
+
     private class Stub : ProgressRemote {
         var batch = ProgressBatch(Checkpoint(1, 0, "first"), emptyList())
         var loseResponse = false
         var conflict = false
+        var pullFailure: RuntimeException? = null
+        var validationFailure: RuntimeException? = null
         var onPull: ((String?) -> ProgressBatch)? = null
         var beforePushResponse: () -> Unit = {}
         val requests = mutableListOf<Pair<String, String>>()
-        override fun validateSession() = Unit
-        override fun pull(cursor: String?) = onPull?.invoke(cursor) ?: batch
+        override fun validateSession() {
+            validationFailure?.let { throw it }
+        }
+        override fun pull(cursor: String?): ProgressBatch = pullFailure?.let { throw it } ?: onPull?.invoke(cursor) ?: batch
         override fun push(id: String, body: String): Long {
             requests += id to body
             if (loseResponse) throw IOException("lost response")
