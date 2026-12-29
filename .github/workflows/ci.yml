@@ -47,6 +47,15 @@ jobs:
         with:
           gradle-version: '9.5.1'
       - run: gradle -p product/client --no-daemon --console=plain :shared:jvmTest :windowsApp:test :windowsApp:installDist
+      - name: Save Windows development distribution
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: reader-windows-development
+          path: product/client/windowsApp/build/install/windowsApp/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
   android:
     name: Android / unit tests, lint and APK
@@ -75,3 +84,12 @@ jobs:
           gradle -p product/client -Pandroid --no-daemon --console=plain
           '-Dorg.gradle.jvmargs=-Xmx1536m -XX:MaxMetaspaceSize=768m'
           :androidApp:testDebugUnitTest :androidApp:lintDebug :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest
+      - name: Save Android debug APK
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: reader-android-debug
+          path: product/client/androidApp/build/outputs/apk/debug/androidApp-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
