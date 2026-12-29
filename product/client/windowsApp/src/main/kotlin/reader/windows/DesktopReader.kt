@@ -1,6 +1,7 @@
 package reader.windows
 
 import reader.windows.ai.DemoRag
+import reader.windows.ai.Evidence
 import reader.windows.local.Block
 import reader.windows.local.Document
 import reader.windows.local.LocalLibrary
@@ -194,8 +195,16 @@ private class DesktopReader {
                     }
                     appendLine("\nQuery ID: $id")
                 }
-                JOptionPane.showMessageDialog(window, demoText(text), "Demo answer", JOptionPane.PLAIN_MESSAGE)
                 status.text = "Demo query completed: $id"
+                val evidence = answer.openableEvidence(document)
+                if (evidence == null) {
+                    JOptionPane.showMessageDialog(window, demoText(text), "Demo answer", JOptionPane.PLAIN_MESSAGE)
+                } else {
+                    val actions = arrayOf("Open cited block", "Close")
+                    val choice = JOptionPane.showOptionDialog(window, demoText(text), "Demo answer",
+                        JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, actions, actions[1])
+                    if (choice == 0 && selected() == document) read(document, evidence.ordinal, evidence)
+                }
             }
         }
     }
@@ -263,7 +272,7 @@ private class DesktopReader {
         read(documents[index], hit.block.ordinal)
     }
 
-    private fun read(document: Document, targetOrdinal: Int? = null) {
+    private fun read(document: Document, targetOrdinal: Int? = null, evidence: Evidence? = null) {
         clearReader("Loading document…")
         val request = readerRequest
         load { library ->
@@ -277,6 +286,9 @@ private class DesktopReader {
             val notes = library.notes(document.id)
             val position = library.position(document.id)
             verifyVersion()
+            require(evidence == null || evidence.belongsTo(document) && blocks.any(evidence::matches)) {
+                "CITATION_CHANGED_REFRESH"
+            }
             renderReaderContent(document, blocks, notes, position)
         }.then { rendered ->
             if (readerRequest == request && selected() == document) {

@@ -1,12 +1,18 @@
 package reader.windows
 
+import reader.windows.ai.Answer
+import reader.windows.ai.Citation
+import reader.windows.ai.CitationStatus
+import reader.windows.ai.Evidence
 import reader.windows.local.Block
 import reader.windows.local.Document
 import reader.windows.local.Note
 import reader.windows.local.Position
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ReaderContentTest {
     private val document = Document("doc", "Book", "v2", "READY", null)
@@ -36,5 +42,20 @@ class ReaderContentTest {
         assertEquals(rendered.text.indexOf("[8]"), rendered.offsetAt(8))
         assertNull(rendered.offsetAt(9))
         assertNull(rendered.resumeOffset(document.version))
+    }
+
+    @Test fun opensOnlyVerifiedCurrentEvidenceWithTheOriginalExcerpt() {
+        val evidence = Evidence(document.id, document.version, 8, 7, "paragraph")
+        val citation = Citation(evidence.evidenceId, CitationStatus.VERIFIED, evidence)
+        val answer = Answer("Demo", listOf(citation))
+        assertEquals(evidence, answer.openableEvidence(document))
+        assertNull(answer.openableEvidence(document.copy(version = "v3")))
+        assertNull(answer.openableEvidence(document.copy(id = "other")))
+        assertNull(Answer("Demo", listOf(citation.copy(status = CitationStatus.STALE))).openableEvidence(document))
+        assertNull(Answer("Demo", listOf(citation.copy(status = CitationStatus.INVALID))).openableEvidence(document))
+        assertTrue(blocks.any(evidence::matches))
+        assertFalse(evidence.matches(blocks.last().copy(text = "Second section")))
+        assertFalse(evidence.matches(blocks.last().copy(ordinal = 3)))
+        assertFalse(evidence.copy(start = -1).matches(blocks.last()))
     }
 }

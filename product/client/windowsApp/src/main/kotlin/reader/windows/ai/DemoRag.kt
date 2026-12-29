@@ -2,6 +2,8 @@ package reader.windows.ai
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import reader.windows.local.Block
+import reader.windows.local.Document
 import reader.windows.local.LocalLibrary
 import java.io.IOException
 import java.net.URI
@@ -18,11 +20,20 @@ import java.util.concurrent.TimeoutException
 internal data class Evidence(
     val documentId: String, val version: String, val ordinal: Int, val start: Int, val text: String,
     val evidenceId: String = UUID.randomUUID().toString(), val locator: String = UUID.randomUUID().toString()
-)
+) {
+    fun belongsTo(document: Document): Boolean = documentId == document.id && version == document.version
+
+    fun matches(block: Block): Boolean = block.ordinal == ordinal && text.isNotEmpty() &&
+        block.text.regionMatches(start, text, 0, text.length)
+}
 
 internal enum class CitationStatus { VERIFIED, STALE, INVALID }
 internal data class Citation(val reference: String, val status: CitationStatus, val evidence: Evidence?)
-internal data class Answer(val text: String, val citations: List<Citation>)
+internal data class Answer(val text: String, val citations: List<Citation>) {
+    fun openableEvidence(document: Document): Evidence? = citations.firstNotNullOfOrNull { citation ->
+        citation.evidence?.takeIf { citation.status == CitationStatus.VERIFIED && it.belongsTo(document) }
+    }
+}
 
 internal class DemoRag(private val library: LocalLibrary, private val gateway: Gateway) {
     fun ask(documentId: String, searchPhrase: String, question: String,
@@ -58,7 +69,7 @@ internal class DemoRag(private val library: LocalLibrary, private val gateway: G
 
     private fun verify(evidence: Evidence): CitationStatus {
         val block = library.currentBlock(evidence.documentId, evidence.version, evidence.ordinal) ?: return CitationStatus.STALE
-        return if (block.text.regionMatches(evidence.start, evidence.text, 0, evidence.text.length)) CitationStatus.VERIFIED
+        return if (evidence.matches(block)) CitationStatus.VERIFIED
         else CitationStatus.INVALID
     }
 }
