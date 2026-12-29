@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
@@ -11,7 +12,7 @@ import java.util.Objects;
 import java.util.regex.Pattern;
 
 final class PackyPilotTransport implements SyntheticPilot.Transport {
-    private static final URI ENDPOINT = URI.create("https://cf.api.fan/v1/responses");
+    static final URI ENDPOINT = URI.create("https://cf.api.fan/v1/responses");
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
     private static final Pattern BEARER = Pattern.compile("[A-Za-z0-9._~+/\\-]{1,1024}={0,4}");
     private final PilotResponsesCodec codec;
@@ -40,8 +41,7 @@ final class PackyPilotTransport implements SyntheticPilot.Transport {
             if (!ENDPOINT.equals(response.uri()) || response.statusCode() != 200) {
                 throw new IOException("Pilot HTTP response rejected");
             }
-            var contentTypes = response.headers().allValues("Content-Type");
-            if (contentTypes.size() != 1 || !"application/json".equalsIgnoreCase(contentTypes.getFirst().split(";", 2)[0].strip())) {
+            if (!isJson(response.headers())) {
                 throw new IOException("Pilot response type rejected");
             }
             if (body == null) throw new IOException("Pilot response body missing");
@@ -49,6 +49,11 @@ final class PackyPilotTransport implements SyntheticPilot.Transport {
             if (bytes.length > PilotResponsesCodec.MAX_RESPONSE_BYTES) throw new IOException("Pilot response too large");
             return codec.decode(bytes);
         }
+    }
+
+    static boolean isJson(HttpHeaders headers) {
+        var types = headers.allValues("Content-Type");
+        return types.size() == 1 && "application/json".equalsIgnoreCase(types.getFirst().split(";", 2)[0].strip());
     }
 
     interface Exchange {

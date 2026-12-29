@@ -49,6 +49,8 @@ java -jar product/server/target/reader-server-0.1.0-SNAPSHOT.jar
 
 按[开发决策 RD-05](../docs/开发追踪/01-产品开发决策记录.md#rd-05试点供应方优先级)，首选 `https://cf.api.fan/v1` / `gpt-6-sol`。`PackyPilotTransport` 只接受固定合成样本，生成发往固定 `/v1/responses` 的请求，限制响应大小，不跟进 3xx 或重试失败请求；`PilotResponsesCodec` 拒绝模型不一致、截断、拒答和非预期输出。测试使用假凭据和网络替身；设置 `PACKY_AZURE_API_KEY` 不会开启联网。执行 `mvn -B -f product/server/pom.xml '-Dtest=PackyPilotTransportTest,PilotResponsesCodecTest,SyntheticPilotTest' test`；结果不代表供应方已经互通或快照已锁定。
 
+`PilotHttpExchange` 的 JDK 客户端只在测试中装配到环回服务。它不使用代理或自动重定向；期限覆盖完整响应体，成功响应流最多接收 64 KiB。复现：`mvn -B -f product/server/pom.xml '-Dtest=PilotHttpExchangeTest,PackyPilotTransportTest' test`。不读取专用项目凭据，不代表真实供应商侧行为已验收。
+
 V4 默认关闭。100 次 / USD 2 的累计硬上限按每次最大 token 用量和已核验价格预占；超时也保留额度，同一预览不重发。账本仅记录内部尝试 ID、金额和时间，不接收证据；不要手工启用、清空或用旧备份重置账本。专用项目的快照权限、实际定价和数据政策仍须核验。见[开发决策 RD-04](../docs/开发追踪/01-产品开发决策记录.md)。
 
 ### Windows 进度同步试点
