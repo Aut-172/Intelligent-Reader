@@ -41,6 +41,8 @@ java -jar product/server/target/reader-server-0.1.0-SNAPSHOT.jar
 
 实际运行前，准备空的 PostgreSQL 数据库并以开发专用角色运行迁移，设置 `READER_DB_URL`、`READER_DB_USER`、`READER_DB_PASSWORD` 和稳定随机的 `READER_SYNC_CURSOR_SECRET`（至少 32 UTF-8 字节）。默认仅绑定 `127.0.0.1:8080`。可用 `READER_DEV_ACCOUNT_ID`、`READER_DEV_LOGIN`、`READER_DEV_PASSWORD_HASH` 预置一个本地联调账号（UUID、登录名、BCrypt 哈希；无默认凭据）。服务端没有注册流程，请勿在生产或公共网络部署。
 
+同步推送和拉取默认关闭，已授权请求返回 `503 SYNC_UNAVAILABLE`；登录和当前会话接口不受该开关影响。对新建的隔离联调库，需在启动服务前显式设置 `READER_SYNC_ENABLED=true` 才能测试同步；恢复库不能直接沿用此设置，须先按[恢复放行手册](server/ops/sync-recovery.md)核验。
+
 - REST 请求均携带 `X-Contract-Version: 1`；除登录/刷新外需 `Authorization: Bearer …`。同步 push、设备撤销和 AI 创建/取消需要 `Idempotency-Key`。
 - 登录：`POST /api/v1/session/login`，JSON 字段 `loginName`、`password`、`deviceId`（UUID）、`clientVersion`；不要把真实口令或令牌放到 Git 或终端历史。`GET /api/v1/session/current` 返回当前授权的会话与设备 ID。服务端同步载荷只允许结构化进度、受限短笔记和删除，详见 `server/src/main/java/reader/server/identitysync/package-info.java`；Windows 客户端当前仅同步进度。
 - AI 演示默认关闭。仅在本地联调时配置服务端 `READER_AI_DEMO_ENABLED=true`，客户端 `READER_ALLOW_DEMO_AI=true`、`READER_ACCESS_TOKEN` 和可选 `READER_GATEWAY_URL`。完成本地索引后运行 `windowsApp.bat ask <document-id> <search-phrase> <question>`，核对预览后输入 `YES` 才发送一个短片段。默认是环回 HTTP，非环回必须 HTTPS；客户端不跟随重定向。演示适配器不调用外部模型。
@@ -67,7 +69,7 @@ V4 默认关闭。100 次 / USD 2 的累计硬上限按每次最大 token 用量
 3. `sync status` 查看 `QUEUED`/`ACKED`/`BLOCKED` 和远端快照。已拉取的远端删除标记会拒绝同一进度的新排队，已有待发操作在尝试发送时转为 `BLOCKED`（`SYNC_REMOTE_PROGRESS_DELETED`），不发请求、不删除本机阅读位置或笔记。出现修订冲突或重基要求时也不会自动改写本机进度；用 `sync discard <operation-id>` 可放弃本地待发项，但不能撤回服务端已接受的操作。自动重基、笔记同步、Android 同步和系统凭据存储尚未接入。
 4. 如果原会话仍有效且服务端推进了同步纪元，可运行 `sync rebase` 并输入 `YES`。须先处理全部 `QUEUED` / `BLOCKED` 项；不会自动丢弃或重发。最多拉取 100 页；断线、缺页、纪元再次变化或历史无法保全已知删除时保留旧快照。命令只读网关，不改本机阅读位置、笔记或历史队列（PV-W06）。
 
-`sync rebase` 不能补回服务端快照缺失的删除记录。隔离 PostgreSQL 对照试验（PV-S10）中，仅推进纪元会拒绝旧游标，但若快照早于删除，从头拉取仍会看到旧内容。不能把推进纪元当成恢复后的放行证明；实际恢复策略、日志归档和生产演练未验收，见开发决策 RD-07。
+`sync rebase` 不能补回服务端快照缺失的删除记录。隔离 PostgreSQL 对照试验（PV-S10）中，仅推进纪元会拒绝旧游标，但若快照早于删除，从头拉取仍会看到旧内容。RD-07 A 要求用库外证据证明已确认删除未丢失，再按[恢复放行手册](server/ops/sync-recovery.md)做库内检查、验证新纪元和人工放行（PV-S11）；实际日志归档和生产恢复未验收。
 
 ## Android 验证
 

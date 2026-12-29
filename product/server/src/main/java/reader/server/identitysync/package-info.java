@@ -9,6 +9,9 @@
  * every instance; do not rotate it without explicitly rebasing clients. Database
  * configuration uses READER_DB_URL, READER_DB_USER and READER_DB_PASSWORD in the host
  * application. Default network binding is loopback only.
+ * Sync push and pull default to disabled (503 SYNC_UNAVAILABLE); set
+ * READER_SYNC_ENABLED=true only for an isolated fresh database or once the
+ * operational recovery checks and approval are complete. Session routes are separate.
  *
  * All /api/v1/ requests require X-Contract-Version: 1. Only POST session/login and
  * POST session/refresh are bearer-exempt; the filter also protects the AI paths.

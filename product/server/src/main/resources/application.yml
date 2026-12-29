@@ -17,6 +17,7 @@ spring:
       strict-duplicate-detection: true
 reader:
   sync:
+    enabled: ${READER_SYNC_ENABLED:false}
     cursor-secret: ${READER_SYNC_CURSOR_SECRET:}
   ai:
     demo-enabled: ${READER_AI_DEMO_ENABLED:false}

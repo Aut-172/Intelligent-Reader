@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -17,15 +18,19 @@ public class SyncService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final SyncCursor cursors;
+    private final boolean enabled;
 
-    public SyncService(JdbcTemplate jdbc, ObjectMapper mapper, SyncCursor cursors) {
+    public SyncService(JdbcTemplate jdbc, ObjectMapper mapper, SyncCursor cursors,
+            @Value("${reader.sync.enabled:false}") boolean enabled) {
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.cursors = cursors;
+        this.enabled = enabled;
     }
 
     @Transactional
     public SyncContract.PushResult push(UUID account, UUID session, UUID device, String requestKey, SyncContract.Push request) {
+        requireEnabled();
         if (requestKey == null || !requestKey.matches("[A-Za-z0-9_-]{8,128}") || request == null
                 || request.deviceId() == null || !request.deviceId().equals(device) || request.syncEpoch() == null
                 || request.baseRevision() == null || request.baseRevision() < 0 || request.operations() == null
@@ -96,6 +101,7 @@ public class SyncService {
 
     @Transactional(readOnly = true)
     public SyncContract.ChangeBatch pull(UUID account, UUID session, String cursor, int limit) {
+        requireEnabled();
         if (limit < 1 || limit > 100) IdentityService.invalid();
         AccountState state = account(account, false);
         long from = cursor == null || cursor.isBlank() ? 0 : cursors.decode(cursor, account, session, state.epoch());
@@ -108,6 +114,10 @@ public class SyncService {
         long next = changes.isEmpty() ? from : changes.getLast().revision();
         return new SyncContract.ChangeBatch(changes, cursors.encode(account, session, state.epoch(), next),
                 state.revision(), state.epoch());
+    }
+
+    private void requireEnabled() {
+        if (!enabled) throw new SyncFailure("SYNC_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE);
     }
 
     private AccountState account(UUID account, boolean lock) {

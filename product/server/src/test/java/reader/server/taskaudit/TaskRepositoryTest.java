@@ -28,7 +28,8 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-    "reader.sync.cursor-secret=worker-test-only-cursor-secret-change-in-production", "reader.ai.demo-enabled=true"
+    "reader.sync.cursor-secret=worker-test-only-cursor-secret-change-in-production", "reader.sync.enabled=true",
+    "reader.ai.demo-enabled=true"
 })
 class TaskRepositoryTest {
     private static EmbeddedPostgres postgres;

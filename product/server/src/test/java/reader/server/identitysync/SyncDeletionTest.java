@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -24,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
-    "reader.sync.cursor-secret=sync-deletion-test-cursor-secret-local-only"
+    "reader.sync.cursor-secret=sync-deletion-test-cursor-secret-local-only", "reader.sync.enabled=true"
 })
 class SyncDeletionTest {
     private static EmbeddedPostgres postgres;
@@ -101,13 +103,14 @@ class SyncDeletionTest {
     }
 
     @Test
-    void advancingTheEpochAfterRestoreDoesNotRecoverMissingDeletions() {
+    void advancingTheEpochAfterRestoreDoesNotRecoverMissingDeletions() throws IOException {
+        String recoveryCheck = Files.readString(Path.of("ops", "sync-recovery-check.sql"));
         jdbc.execute("CREATE DATABASE sync_recovery_source TEMPLATE template0");
         var sourceData = recoveryDatabase("sync_recovery_source");
         Flyway.configure().dataSource(sourceData).load().migrate();
         var sourceJdbc = new JdbcTemplate(sourceData);
         var sourceTransactions = new TransactionTemplate(new DataSourceTransactionManager(sourceData));
-        var source = new SyncService(sourceJdbc, mapper, cursors);
+        var source = new SyncService(sourceJdbc, mapper, cursors, true);
         UUID account = newAccount(sourceJdbc);
         UUID entity = UUID.randomUUID();
         var writer = peer();
@@ -121,7 +124,7 @@ class SyncDeletionTest {
 
         var beforeJdbc = new JdbcTemplate(recoveryDatabase("sync_recovery_before"));
         beforeJdbc.update("UPDATE identity_sync.account SET sync_epoch=2 WHERE id=?", account);
-        var before = new SyncService(beforeJdbc, mapper, cursors);
+        var before = new SyncService(beforeJdbc, mapper, cursors, true);
         assertConflict("REBASE_REQUIRED", () -> before.pull(account, offlinePeer.session(), oldCursor, 1));
         var incompleteHistory = before.pull(account, offlinePeer.session(), null, 100);
         assertThat(incompleteHistory.serverRevision()).isEqualTo(1);
@@ -131,15 +134,29 @@ class SyncDeletionTest {
         });
         assertThat(beforeJdbc.queryForObject("SELECT count(*) FROM identity_sync.tombstone WHERE account_id=? AND entity_id=?",
                 Long.class, account, entity)).isZero();
+        assertThat(beforeJdbc.queryForMap(recoveryCheck).values()).containsOnly(0L);
 
         var afterJdbc = new JdbcTemplate(recoveryDatabase("sync_recovery_after"));
         afterJdbc.update("UPDATE identity_sync.account SET sync_epoch=2 WHERE id=?", account);
-        var after = new SyncService(afterJdbc, mapper, cursors);
+        var after = new SyncService(afterJdbc, mapper, cursors, true);
         assertConflict("REBASE_REQUIRED", () -> after.pull(account, offlinePeer.session(), oldCursor, 1));
         var firstPage = after.pull(account, offlinePeer.session(), null, 1);
         assertThat(firstPage.syncEpoch()).isEqualTo(2);
         assertDeletion(after.pull(account, offlinePeer.session(), firstPage.nextCursor(), 1), entity);
         assertRetained(afterJdbc, account, entity);
+        assertThat(afterJdbc.queryForMap(recoveryCheck).values()).containsOnly(0L);
+
+        afterJdbc.update("DELETE FROM identity_sync.account_change_log WHERE account_id=? AND revision=1", account);
+        afterJdbc.update("DELETE FROM identity_sync.tombstone WHERE account_id=? AND entity_id=?", account, entity);
+        assertThat(afterJdbc.queryForMap(recoveryCheck))
+                .containsEntry("history_violations", 1L)
+                .containsEntry("state_violations", 0L)
+                .containsEntry("tombstone_violations", 1L)
+                .containsEntry("deletion_payload_violations", 0L);
+        afterJdbc.update("UPDATE identity_sync.account_change_log SET payload = ?::jsonb " +
+                "WHERE account_id=? AND revision=2", mapper.createObjectNode().put("test", true).toString(), account);
+        assertThat(afterJdbc.queryForMap(recoveryCheck))
+                .containsEntry("state_violations", 1L).containsEntry("deletion_payload_violations", 1L);
     }
 
     private static DriverManagerDataSource recoveryDatabase(String database) {
