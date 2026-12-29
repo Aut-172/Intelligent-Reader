@@ -30,4 +30,11 @@ class ReaderContentTest {
         assertNull(renderReaderContent(document, blocks, emptyList(), Position("v1", 8, false)).resumeOffset(document.version))
         assertNull(renderReaderContent(document, blocks, emptyList(), Position("v2", 9, false)).resumeOffset(document.version))
     }
+
+    @Test fun locatesSearchHitsWithoutASavedReadingPosition() {
+        val rendered = renderReaderContent(document, blocks, emptyList(), null)
+        assertEquals(rendered.text.indexOf("[8]"), rendered.offsetAt(8))
+        assertNull(rendered.offsetAt(9))
+        assertNull(rendered.resumeOffset(document.version))
+    }
 }

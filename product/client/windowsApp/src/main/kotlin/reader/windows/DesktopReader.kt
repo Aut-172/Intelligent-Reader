@@ -5,11 +5,13 @@ import reader.windows.local.Document
 import reader.windows.local.LocalLibrary
 import reader.windows.local.Note
 import reader.windows.local.Position
+import reader.windows.local.SearchHit
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.GridLayout
 import javax.swing.JButton
+import javax.swing.JCheckBox
 import javax.swing.JFileChooser
 import javax.swing.JFrame
 import javax.swing.JLabel
@@ -32,9 +34,11 @@ private class DesktopReader {
     private val content = JTextArea().apply { isEditable = false; lineWrap = true; wrapStyleWord = true }
     private val status = JLabel("Opening local library…")
     private val query = JTextField(18)
+    private val searchAll = JCheckBox("All documents")
     private val buttons = mutableListOf<JButton>()
     private var documents = emptyList<Document>()
     private var loading = false
+    private var selectingSearchHit = false
     private var displayedDocument: Document? = null
     private var displayedContent: ReaderContent? = null
     private var readerRequest = 0
@@ -67,15 +71,12 @@ private class DesktopReader {
         button("Refresh") { refresh() }
         button("Read document") { selected()?.let(::read) }
         navigation.add(query)
+        navigation.add(searchAll)
         button("Search") {
             val phrase = query.text
-            val document = selected()
-            clearReader("Searching…")
-            val request = readerRequest
-            load { library -> library.search(phrase, document?.id) }.then { hits ->
-                if (readerRequest == request && selected() == document) {
-                    content.text = hits.joinToString("\n\n") { hit -> "[${hit.block.ordinal}] ${hit.block.text}" }.ifEmpty { "No matching text." }
-                }
+            val scope = if (searchAll.isSelected) null else selected()?.id
+            load { library -> library.search(phrase, scope) }.then { hits ->
+                showSearchResults(hits)
             }
         }
         savePositionButton = JButton("Save position").also { control ->
@@ -122,7 +123,7 @@ private class DesktopReader {
             }
         }
         list.addListSelectionListener { event ->
-            if (!event.valueIsAdjusting) {
+            if (!event.valueIsAdjusting && !selectingSearchHit) {
                 clearReader("Select a document to read.")
                 if (!loading) selected()?.let(::read)
             }
@@ -143,7 +144,33 @@ private class DesktopReader {
 
     private fun selected() = documents.getOrNull(list.selectedIndex)
 
-    private fun read(document: Document) {
+    private fun showSearchResults(hits: List<SearchHit>) {
+        if (hits.isEmpty()) {
+            status.text = "No matching text."
+            return
+        }
+        val choices = hits.map { hit ->
+            SearchChoice(hit, documents.firstOrNull { it.id == hit.documentId }?.title ?: "Unlisted document")
+        }.toTypedArray()
+        val choice = JOptionPane.showInputDialog(window, "Select a result to open its source block:", "Search results",
+            JOptionPane.PLAIN_MESSAGE, null, choices, choices.first()) as? SearchChoice ?: return
+        val hit = choice.hit
+        val index = documents.indexOfFirst { it.id == hit.documentId && it.version == hit.version }
+        if (index < 0) {
+            status.text = "Document changed. Refresh and search again."
+            return
+        }
+        selectingSearchHit = true
+        try {
+            list.selectedIndex = index
+            list.ensureIndexIsVisible(index)
+        } finally {
+            selectingSearchHit = false
+        }
+        read(documents[index], hit.block.ordinal)
+    }
+
+    private fun read(document: Document, targetOrdinal: Int? = null) {
         clearReader("Loading document…")
         val request = readerRequest
         load { library ->
@@ -163,8 +190,11 @@ private class DesktopReader {
                 displayedDocument = document
                 displayedContent = rendered
                 content.text = rendered.text
-                content.caretPosition = 0
+                val targetOffset = targetOrdinal?.let(rendered::offsetAt)
+                content.caretPosition = targetOffset ?: 0
                 status.text = when {
+                    targetOffset != null -> "Opened result at block $targetOrdinal."
+                    targetOrdinal != null -> "Result block is no longer available."
                     rendered.position?.let { it.stale || it.version != document.version } == true ->
                         "Saved block ${rendered.position?.ordinal} belongs to an older version."
                     rendered.resumeOffset(document.version) != null -> "Saved block ${rendered.position?.ordinal}; select Resume to return."
@@ -233,8 +263,17 @@ internal data class BlockAnchor(val ordinal: Int, val start: Int, val end: Int)
 internal data class ReaderContent(val text: String, val anchors: List<BlockAnchor>, val position: Position?) {
     fun ordinalAt(offset: Int): Int? = anchors.firstOrNull { offset >= it.start && offset < it.end }?.ordinal
 
+    fun offsetAt(ordinal: Int): Int? = anchors.firstOrNull { it.ordinal == ordinal }?.start
+
     fun resumeOffset(version: String?): Int? = position?.takeIf { !it.stale && it.version == version }
-        ?.let { saved -> anchors.firstOrNull { it.ordinal == saved.ordinal }?.start }
+        ?.let { saved -> offsetAt(saved.ordinal) }
+}
+
+private data class SearchChoice(val hit: SearchHit, val title: String) {
+    override fun toString(): String {
+        val snippet = hit.block.text.take(85).replace(Regex("\\s+"), " ").trim()
+        return "${title.take(50)} · [${hit.block.ordinal}] $snippet"
+    }
 }
 
 internal fun renderReaderContent(document: Document, blocks: List<Block>, notes: List<Note>, position: Position?): ReaderContent {
