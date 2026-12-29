@@ -24,6 +24,7 @@ class PdfPreviewActivity : Activity() {
     private var bitmap: Bitmap? = null
     private var page = 0
     private var pageCount = 0
+    private var requestedPage: Int? = null
     private var generation = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -92,6 +93,7 @@ class PdfPreviewActivity : Activity() {
         val uri = selected ?: return
         if (pageCount != 0 && index !in 0 until pageCount) return
         val request = ++generation
+        requestedPage = index
         clearImage()
         previous.isEnabled = false
         next.isEnabled = false
@@ -111,6 +113,7 @@ class PdfPreviewActivity : Activity() {
                     return@runOnUiThread
                 }
                 if (rendered == null) {
+                    requestedPage = null
                     message.text = when (val failure = result.exceptionOrNull()) {
                         is PdfPreviewFailure -> failure.message
                         is SecurityException -> "没有读取权限或 PDF 受保护；请重新选择可信本地文件"
@@ -123,6 +126,7 @@ class PdfPreviewActivity : Activity() {
                     image.setImageBitmap(rendered.bitmap)
                     page = rendered.index
                     pageCount = rendered.pageCount
+                    requestedPage = null
                     message.text = "第 ${page + 1} / $pageCount 页 · 仅临时预览"
                 }
                 updateNavigation()
@@ -144,7 +148,7 @@ class PdfPreviewActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putParcelable("pdf_uri", selected)
-        outState.putInt("pdf_page", page)
+        outState.putInt("pdf_page", requestedPage ?: page)
     }
 
     override fun onDestroy() {
