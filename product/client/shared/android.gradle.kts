@@ -1,11 +1,9 @@
-buildscript {
-    repositories { google(); mavenCentral() }
-    dependencies { classpath("com.android.tools.build:gradle:8.7.3") }
+plugins {
+    kotlin("multiplatform")
+    id("com.android.library")
 }
 
-apply(plugin = "com.android.library")
-
-configure<com.android.build.api.dsl.LibraryExtension> {
+android {
     namespace = "reader.core"
     compileSdk = 35
     defaultConfig { minSdk = 31 }
@@ -15,8 +13,15 @@ configure<com.android.build.api.dsl.LibraryExtension> {
     }
 }
 
-configure<org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension> {
+kotlin {
+    jvmToolchain(21)
+    jvm {
+        compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
     androidTarget {
         compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+    sourceSets {
+        commonTest.dependencies { implementation(kotlin("test")) }
     }
 }

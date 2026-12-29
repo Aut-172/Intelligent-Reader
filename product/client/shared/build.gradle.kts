@@ -2,10 +2,6 @@ plugins {
     kotlin("multiplatform")
 }
 
-if (providers.gradleProperty("android").isPresent) {
-    apply(from = "android.gradle.kts")
-}
-
 kotlin {
     jvmToolchain(21)
     jvm {

@@ -1,0 +1,5 @@
+# Android 本地阅读初版
+
+此模块仅在产品 Gradle 根以 `-Pandroid` 启用 `:androidApp` 和 Android target 的 `:shared` 后构建。安装 Gradle 8.9、JDK 21、Android SDK Platform 35；项目配置 AGP 8.7.3、Kotlin 2.1.20 与 Google/Maven Central 仓库。运行 `gradle :androidApp:assembleDebug -Pandroid`，在 Android 12+ 安装 debug APK；单测运行 `gradle :androidApp:testDebugUnitTest -Pandroid`。
+
+选择系统文件选择器中的 `.txt`、`.md` 或 `.markdown` 文件，应用将严格按 UTF-8 读取（上限 10 MiB），通过共享 `reader.core.TextParser` 解析，保存副本及元数据到本机应用私有存储。导入后不保留 SAF 授权；撤销原文件授权不会删除已导入副本。文档库、分块阅读、当前文档文本搜索和按块笔记均离线运行；不申请网络或宽泛文件权限，不上传内容。删除应用会删除本地数据；当前没有应用内删除、备份、导出、同步、PDF、OCR、AI 或跨文档索引。错误会在界面明确显示，失败的导入不会登记为文档。

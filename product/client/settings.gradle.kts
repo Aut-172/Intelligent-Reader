@@ -22,4 +22,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "intelligent-reader-client"
 include(":shared", ":windowsApp")
-if (providers.gradleProperty("android").isPresent) include(":androidApp")
+if (providers.gradleProperty("android").isPresent) {
+    include(":androidApp")
+    project(":shared").buildFileName = "android.gradle.kts"
+}

@@ -1,0 +1,238 @@
+package reader.androidapp
+
+import android.app.Activity
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import java.util.concurrent.Executors
+import reader.core.TextBlock
+
+class MainActivity : Activity() {
+    private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var library: LocalLibrary
+    private lateinit var status: TextView
+    private lateinit var shelf: LinearLayout
+    private lateinit var title: TextView
+    private lateinit var pages: LinearLayout
+    private lateinit var pageLabel: TextView
+    private lateinit var selection: TextView
+    private lateinit var noteList: LinearLayout
+    private lateinit var hits: LinearLayout
+    private lateinit var query: EditText
+    private lateinit var noteInput: EditText
+    private var current: LocalDocument? = null
+    private var blocks: List<TextBlock> = emptyList()
+    private var notes: List<LocalNote> = emptyList()
+    private var selectedOrdinal: Int? = null
+    private var page = 0
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        library = LocalLibrary(applicationContext)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(16, 16, 16, 24)
+        }
+        content.addView(label("智能阅读器 · 本地文档"))
+        content.addView(button("导入 TXT / Markdown") { pickFile() })
+        status = label("内容仅保存在本机。选择文件开始阅读。")
+        content.addView(status)
+        content.addView(label("文档库"))
+        shelf = column(content)
+        title = label("")
+        content.addView(title)
+        query = EditText(this).apply {
+            hint = "在当前文档中搜索"
+            singleLine = true
+        }
+        content.addView(query)
+        content.addView(button("搜索") { search() })
+        hits = column(content)
+        pageLabel = label("")
+        content.addView(pageLabel)
+        val navigation = column(content)
+        navigation.addView(button("上一组") { showPage(page - 1) })
+        navigation.addView(button("下一组") { showPage(page + 1) })
+        pages = column(content)
+        selection = label("选择段落查看完整内容并添加笔记")
+        content.addView(selection)
+        content.addView(label("当前段落的笔记"))
+        noteList = column(content)
+        noteInput = EditText(this).apply { hint = "写下本地笔记（最多 4000 字）" }
+        content.addView(noteInput)
+        content.addView(button("保存笔记") { saveNote() })
+        setContentView(ScrollView(this).apply { addView(content) })
+        refreshShelf()
+    }
+
+    private fun pickFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/*", "application/x-markdown", "application/octet-stream"))
+        }
+        startActivityForResult(intent, PICK_DOCUMENT)
+    }
+
+    @Deprecated("Android activity result callback")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_DOCUMENT) return
+        if (resultCode != RESULT_OK || data?.data == null) {
+            status.text = "未选择文件；文档库未改变"
+            return
+        }
+        val uri = data.data ?: return
+        status.text = "正在导入；请稍候…"
+        perform({ library.import(uri) }) { document ->
+            status.text = "已导入 ${document.title}，仅保存在本机"
+            refreshShelf()
+            open(document)
+        }
+    }
+
+    private fun refreshShelf() {
+        perform({ library.documents() }) { documents ->
+            shelf.removeAllViews()
+            if (documents.isEmpty()) shelf.addView(label("暂无文档"))
+            documents.forEach { document ->
+                shelf.addView(button(document.title) { open(document) })
+            }
+        }
+    }
+
+    private fun open(document: LocalDocument) {
+        status.text = "正在打开 ${document.title}…"
+        perform({ library.blocks(document) to library.notes(document) }) { result ->
+            current = document
+            blocks = result.first
+            notes = result.second
+            selectedOrdinal = null
+            title.text = "正在阅读：${document.title}（仅本机）"
+            selection.text = "选择段落查看内容并添加笔记"
+            noteList.removeAllViews()
+            hits.removeAllViews()
+            query.text.clear()
+            showPage(0)
+            status.text = "已打开；共 ${blocks.size} 段"
+        }
+    }
+
+    private fun showPage(index: Int) {
+        if (blocks.isEmpty()) {
+            pages.removeAllViews()
+            pageLabel.text = ""
+            return
+        }
+        page = index.coerceIn(0, (blocks.size - 1) / PAGE_SIZE)
+        pageLabel.text = "段落 ${page * PAGE_SIZE + 1}–${minOf((page + 1) * PAGE_SIZE, blocks.size)} / ${blocks.size}"
+        pages.removeAllViews()
+        blocks.subList(page * PAGE_SIZE, minOf((page + 1) * PAGE_SIZE, blocks.size)).forEach { block ->
+            val preview = listOfNotNull(block.heading, block.text.replace('\n', ' ').take(80)).joinToString(" · ")
+            pages.addView(button("${block.ordinal} · $preview") { select(block) })
+        }
+    }
+
+    private fun select(block: TextBlock) {
+        selectedOrdinal = block.ordinal
+        selection.text = "段落 ${block.ordinal}${block.heading?.let { " · $it" } ?: ""}\n" +
+            block.text.take(DISPLAY_LIMIT) +
+            if (block.text.length > DISPLAY_LIMIT) "\n…内容过长，显示前 $DISPLAY_LIMIT 字；搜索仍覆盖全文" else ""
+        noteList.removeAllViews()
+        val matching = notes.filter { it.ordinal == block.ordinal }
+        if (matching.isEmpty()) noteList.addView(label("此段落暂无笔记"))
+        matching.forEach { note -> noteList.addView(label("• ${note.body}")) }
+    }
+
+    private fun search() {
+        val document = current ?: run { status.text = "请先打开文档"; return }
+        val needle = query.text.toString().trim()
+        if (needle.isEmpty()) { status.text = "请输入搜索词"; return }
+        val snapshot = blocks
+        status.text = "正在本地搜索…"
+        perform({ LocalSearch.find(snapshot.map { SearchBlock(it.ordinal, it.text) }, needle) }) { results ->
+            if (current?.id != document.id) return@perform
+            hits.removeAllViews()
+            if (results.isEmpty()) hits.addView(label("没有匹配段落"))
+            results.forEach { hit ->
+                hits.addView(button("${hit.ordinal} · ${hit.excerpt}") {
+                    val index = blocks.indexOfFirst { it.ordinal == hit.ordinal }
+                    if (index >= 0) {
+                        showPage(index / PAGE_SIZE)
+                        select(blocks[index])
+                    }
+                })
+            }
+            status.text = "本地搜索：${results.size} 个匹配段落（最多展示 30 个）"
+        }
+    }
+
+    private fun saveNote() {
+        val document = current ?: run { status.text = "请先打开文档"; return }
+        val ordinal = selectedOrdinal ?: run { status.text = "请先选择段落"; return }
+        val body = noteInput.text.toString().trim()
+        if (body.isEmpty() || body.length > 4000) { status.text = "笔记须为 1–4000 字"; return }
+        status.text = "正在保存笔记…"
+        perform({
+            library.addNote(document, ordinal, body)
+            library.notes(document)
+        }) { saved ->
+            if (current?.id != document.id) return@perform
+            notes = saved
+            noteInput.text.clear()
+            blocks.firstOrNull { it.ordinal == ordinal }?.let { select(it) }
+            status.text = "笔记已保存到本机"
+        }
+    }
+
+    private fun <T> perform(work: () -> T, done: (T) -> Unit) {
+        worker.execute {
+            try {
+                val result = work()
+                main.post { if (!isDestroyed) done(result) }
+            } catch (failure: Exception) {
+                val message = when (failure) {
+                    is UserFacingFailure, is IllegalArgumentException -> failure.message ?: "操作失败"
+                    else -> "操作失败；本地数据未上传，请重试或重新选择文件"
+                }
+                main.post { if (!isDestroyed) status.text = message }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        worker.execute { library.close() }
+        worker.shutdown()
+        super.onDestroy()
+    }
+
+    private fun label(text: String) = TextView(this).apply {
+        this.text = text
+        textSize = 17f
+        setPadding(8, 10, 8, 10)
+    }
+
+    private fun button(text: String, action: () -> Unit) = Button(this).apply {
+        this.text = text
+        setOnClickListener { action() }
+    }
+
+    private fun column(parent: LinearLayout) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        parent.addView(this, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    companion object {
+        private const val PICK_DOCUMENT = 1
+        private const val PAGE_SIZE = 20
+        private const val DISPLAY_LIMIT = 12_000
+    }
+}
