@@ -51,7 +51,7 @@ class MainActivity : Activity() {
         content.addView(title)
         query = EditText(this).apply {
             hint = "在当前文档中搜索"
-            singleLine = true
+            setSingleLine(true)
         }
         content.addView(query)
         content.addView(button("搜索") { search() })

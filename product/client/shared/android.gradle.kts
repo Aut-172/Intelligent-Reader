@@ -6,6 +6,7 @@ plugins {
 android {
     namespace = "reader.core"
     compileSdk = 35
+    buildToolsVersion = "35.0.0"
     defaultConfig { minSdk = 31 }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

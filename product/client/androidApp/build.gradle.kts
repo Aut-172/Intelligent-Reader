@@ -6,6 +6,7 @@ plugins {
 android {
     namespace = "reader.androidapp"
     compileSdk = 35
+    buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "reader.androidapp"
