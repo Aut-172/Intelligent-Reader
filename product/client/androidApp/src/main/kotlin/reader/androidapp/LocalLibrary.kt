@@ -1,5 +1,6 @@
 package reader.androidapp
 
+import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
@@ -120,13 +121,30 @@ class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "li
         return TextParser.parse(file.readText(Charsets.UTF_8).removePrefix("\uFEFF"), document.markdown)
     }
 
-    fun notes(document: LocalDocument): List<LocalNote> = readableDatabase.rawQuery(
-        "SELECT ordinal, body FROM notes WHERE document_id = ? ORDER BY created_at DESC",
-        arrayOf(document.id),
+    fun notes(document: LocalDocument): List<LocalNote> = notesFor(document.id)
+
+    private fun notesFor(documentId: String): List<LocalNote> = readableDatabase.rawQuery(
+        "SELECT ordinal, body FROM notes WHERE document_id = ? ORDER BY created_at DESC, rowid DESC",
+        arrayOf(documentId),
     ).use { cursor ->
         buildList {
             while (cursor.moveToNext()) add(LocalNote(cursor.getInt(0), cursor.getString(1)))
         }
+    }
+
+    fun exportNotes(documentId: String, destination: Uri): Int {
+        require(destination.scheme == ContentResolver.SCHEME_CONTENT) { "请选择系统文件选择器提供的导出位置" }
+        val notes = notesFor(documentId)
+        try {
+            writeNotesMarkdown(notes) {
+                context.contentResolver.openOutputStream(destination, "wt") ?: throw IOException()
+            }
+        } catch (_: SecurityException) {
+            throw UserFacingFailure("没有导出位置的写入权限；请重新选择位置")
+        } catch (_: IOException) {
+            throw UserFacingFailure("笔记导出未完成；目标可能有不完整文件，本机笔记未改动")
+        }
+        return notes.size
     }
 
     fun readingPosition(document: LocalDocument): Int? = readableDatabase.rawQuery(

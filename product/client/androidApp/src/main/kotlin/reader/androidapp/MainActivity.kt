@@ -1,7 +1,9 @@
 package reader.androidapp
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -33,9 +35,11 @@ class MainActivity : Activity() {
     private var notes: List<LocalNote> = emptyList()
     private var selectedOrdinal: Int? = null
     private var page = 0
+    private var pendingExportDocumentId: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingExportDocumentId = savedInstanceState?.getString(EXPORT_DOCUMENT_ID)
         library = LocalLibrary(applicationContext)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -69,6 +73,7 @@ class MainActivity : Activity() {
         noteInput = EditText(this).apply { hint = "写下本地笔记（最多 4000 字）" }
         content.addView(noteInput)
         content.addView(button("保存笔记") { saveNote() })
+        content.addView(button("导出当前文档笔记…") { chooseExportDestination() })
         setContentView(ScrollView(this).apply { addView(content) })
         refreshShelf()
     }
@@ -85,6 +90,10 @@ class MainActivity : Activity() {
     @Deprecated("Android activity result callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == CREATE_NOTE_EXPORT) {
+            finishNoteExport(if (resultCode == RESULT_OK) data?.data else null)
+            return
+        }
         if (requestCode != PICK_DOCUMENT) return
         if (resultCode != RESULT_OK || data?.data == null) {
             status.text = "未选择文件；文档库未改变"
@@ -96,6 +105,38 @@ class MainActivity : Activity() {
             status.text = "已导入 ${document.title}，仅保存在本机"
             refreshShelf()
             open(document)
+        }
+    }
+
+    private fun chooseExportDestination() {
+        val document = current ?: run { status.text = "请先打开文档"; return }
+        if (notes.isEmpty()) { status.text = "当前文档没有可导出的笔记"; return }
+        if (pendingExportDocumentId != null) return
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/markdown"
+            putExtra(Intent.EXTRA_TITLE, "reading-notes.md")
+        }
+        pendingExportDocumentId = document.id
+        status.text = "请选择导出位置；若要离线保留，请选择本机目录"
+        try {
+            startActivityForResult(intent, CREATE_NOTE_EXPORT)
+        } catch (_: ActivityNotFoundException) {
+            pendingExportDocumentId = null
+            status.text = "系统文件选择器不可用，未导出笔记"
+        }
+    }
+
+    private fun finishNoteExport(destination: Uri?) {
+        val documentId = pendingExportDocumentId
+        pendingExportDocumentId = null
+        if (destination == null || documentId == null) {
+            status.text = "笔记未导出"
+            return
+        }
+        status.text = "正在导出笔记…"
+        perform({ library.exportNotes(documentId, destination) }) { count ->
+            status.text = "已导出 $count 条笔记"
         }
     }
 
@@ -216,6 +257,11 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingExportDocumentId?.let { outState.putString(EXPORT_DOCUMENT_ID, it) }
+    }
+
     override fun onDestroy() {
         worker.execute { library.close() }
         worker.shutdown()
@@ -240,6 +286,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PICK_DOCUMENT = 1
+        private const val CREATE_NOTE_EXPORT = 2
+        private const val EXPORT_DOCUMENT_ID = "export_document_id"
         private const val PAGE_SIZE = 20
         private const val DISPLAY_LIMIT = 12_000
     }

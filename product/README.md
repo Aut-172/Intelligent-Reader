@@ -10,7 +10,7 @@
 |---|---|---|
 | 共享核心 | `client/settings.gradle.kts`、`client/shared/{build,android}.gradle.kts`、`src/commonMain` / `src/commonTest` | 平台无关文本分块、Markdown 标题路径与测试向量。JVM 测试、Android debug 构建已验证。 |
 | Windows | `client/windowsApp/build.gradle.kts`、`src/main/kotlin` / `src/test/kotlin` | Swing 窗口与 CLI；TXT/Markdown、PDF 文本提取和可选本地 OCR；SQLite 版本、任务租约、全文索引、阅读位置、笔记、Markdown 导出；显式进度同步试点和演示问答。 |
-| Android | `client/androidApp/build.gradle.kts`、`src/main/AndroidManifest.xml`、`src/main/kotlin` / `src/test/kotlin` | Android 12+ SAF 选择，TXT/Markdown 导入、按段续读、单文档检索、按段笔记。无网络权限。 |
+| Android | `client/androidApp/build.gradle.kts`、`src/main/AndroidManifest.xml`、`src/main/kotlin` / `src/test/kotlin` | Android 12+ SAF 选择，TXT/Markdown 导入、按段续读、单文档检索、按段笔记与显式 Markdown 导出。无网络权限。 |
 | 服务端 | `server/pom.xml`、`src/main/resources/application.yml`、`src/main/resources/db/migration`、`src/main/java` / `src/test/java` | 单应用内 `identitysync`、`ai`、`taskaudit` 三个逻辑单元，各写自己的 PostgreSQL 表。REST/JSON、SSE、最终结果轮询；任务租约与无内容审计，无消息代理。 |
 
 原文与解析结果、全文索引、平台路径留在本机。Windows 导入保存只读内容快照，原文件不写入；版本哈希匹配用于去重，显式关联才更换现行版本。旧锚点保留笔记但标为 `stale`，旧版本不参与检索。文档队列状态和索引写入同事务提交；已过期租约不能写入结果。没有可用 OCR 能力、识别失败或超出限额的 PDF 页面保留降级标记，不伪造识别结果。
