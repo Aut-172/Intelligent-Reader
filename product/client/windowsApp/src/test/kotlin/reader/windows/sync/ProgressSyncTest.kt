@@ -7,6 +7,7 @@ import org.junit.rules.TemporaryFolder
 import reader.windows.local.LocalLibrary
 import reader.windows.local.Storage
 import reader.windows.local.execute
+import reader.windows.local.rows
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.URI
@@ -293,6 +294,47 @@ class ProgressSyncTest {
             previous
         }
         assertEquals(previous, sync.pull())
+    }
+
+    @Test fun interruptedLaterPageKeepsOldSnapshotAndCheckpointUntilFullRetry() {
+        val oldEntity = UUID.randomUUID().toString()
+        val newEntity = UUID.randomUUID().toString()
+        val oldDeletion = RemoteProgress(oldEntity, 2, null, null, true)
+        val newProgress = RemoteProgress(newEntity, 1, "new-version", 75, false)
+        val previous = ProgressBatch(Checkpoint(5, 2, "old"), listOf(oldDeletion))
+        val firstPage = ProgressBatch(Checkpoint(6, 2, "page-one"), listOf(newProgress))
+        val lastPage = ProgressBatch(Checkpoint(6, 2, "complete"), listOf(oldDeletion))
+        val remote = Stub().also { it.batch = previous }
+        val sync = ProgressSync(database, "gateway/session", device, remote)
+        sync.pull()
+        fun persistedCheckpoint() = Storage(database).read { connection ->
+            connection.rows("SELECT epoch,server_revision,cursor FROM progress_checkpoint WHERE scope=?", "gateway/session") {
+                Checkpoint(getLong(1), getLong(2), getString(3))
+            }.single()
+        }
+
+        var interruptLastPage = true
+        val cursors = mutableListOf<String?>()
+        remote.onPull = { cursor ->
+            cursors += cursor
+            when (cursor) {
+                null -> firstPage
+                "page-one" -> if (interruptLastPage) throw IOException("last page interrupted") else lastPage
+                else -> error("unexpected replay cursor: $cursor")
+            }
+        }
+        assertFailsWith<IOException> { sync.rebase() }
+        assertEquals(listOf(null, "page-one"), cursors)
+        assertEquals(previous.checkpoint, persistedCheckpoint())
+        assertEquals(listOf(oldDeletion), sync.observed())
+
+        val restarted = ProgressSync(database, "gateway/session", device, remote)
+        assertEquals(listOf(oldDeletion), restarted.observed())
+        interruptLastPage = false
+        assertEquals(RebaseResult(6, 2), restarted.rebase())
+        assertEquals(listOf(null, "page-one", null, "page-one"), cursors)
+        assertEquals(lastPage.checkpoint, persistedCheckpoint())
+        assertEquals(listOf(newProgress, oldDeletion), restarted.observed())
     }
 
     @Test fun delayedOldEpochAcknowledgementDoesNotChangeTheRebuiltSnapshot() {
