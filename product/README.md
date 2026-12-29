@@ -51,6 +51,8 @@ java -jar product/server/target/reader-server-0.1.0-SNAPSHOT.jar
 
 `PilotHttpExchange` 的 JDK 客户端只在测试中装配到环回服务。它不使用代理或自动重定向；期限覆盖完整响应体，成功响应流最多接收 64 KiB。复现：`mvn -B -f product/server/pom.xml '-Dtest=PilotHttpExchangeTest,PackyPilotTransportTest' test`。不读取专用项目凭据，不代表真实供应商侧行为已验收。
 
+环回集成（PV-S08）复用 PostgreSQL/Flyway 测试库，装配固定样本、预算与 HTTP 合同：接收方能从独立连接读到已提交的预占；未确认或预算关闭不发请求；响应体超时保留预占，同一预览不能再次发送。复现：`mvn -B -f product/server/pom.xml '-Dtest=SyntheticPilotBudgetTest,PilotHttpExchangeTest,PackyPilotTransportTest' test`。测试中的固定 token 计数和假凭据仅用于预验收。
+
 V4 默认关闭。100 次 / USD 2 的累计硬上限按每次最大 token 用量和已核验价格预占；超时也保留额度，同一预览不重发。账本仅记录内部尝试 ID、金额和时间，不接收证据；不要手工启用、清空或用旧备份重置账本。专用项目的快照权限、实际定价和数据政策仍须核验。见[开发决策 RD-04](../docs/开发追踪/01-产品开发决策记录.md)。
 
 ### Windows 进度同步试点
