@@ -1,14 +1,17 @@
 package reader.androidapp
 
-import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.database.sqlite.SQLiteConstraintException
 import android.net.Uri
+import android.content.Intent
 import android.provider.OpenableColumns
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.util.UUID
@@ -26,10 +29,17 @@ data class LocalNote(val ordinal: Int, val body: String)
 class UserFacingFailure(message: String) : IOException(message)
 
 internal data class ImportTask(val id: String, val title: String, val markdown: Boolean, val error: String?, val canRetry: Boolean)
+internal data class ExportTask(val id: String, val count: Int, val state: String)
+
+internal const val EXPORT_AWAITING = "awaiting_target"
+internal const val EXPORT_READY = "ready"
+internal const val EXPORT_WRITING = "writing"
+internal const val EXPORT_DELIVERED = "delivered"
+internal const val EXPORT_UNCERTAIN = "uncertain"
 
 class LocalLibrary internal constructor(
     private val context: Context, databaseName: String, private val storageRoot: File,
-) : SQLiteOpenHelper(context, databaseName, null, 3) {
+) : SQLiteOpenHelper(context, databaseName, null, 4) {
     constructor(context: Context) : this(context, "library.db", context.filesDir)
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -41,12 +51,16 @@ class LocalLibrary internal constructor(
         db.execSQL("CREATE TABLE notes (id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id), ordinal INTEGER NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL(READING_POSITIONS_SCHEMA)
         db.execSQL(IMPORT_TASKS_SCHEMA)
+        db.execSQL(EXPORT_TASKS_SCHEMA)
+        db.execSQL(EXPORT_TARGET_INDEX)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..2 && newVersion == 3) { "Unsupported library schema: $oldVersion -> $newVersion" }
+        check(oldVersion in 1..3 && newVersion == 4) { "Unsupported library schema: $oldVersion -> $newVersion" }
         if (oldVersion == 1) db.execSQL(READING_POSITIONS_SCHEMA)
-        db.execSQL(IMPORT_TASKS_SCHEMA)
+        if (oldVersion < 3) db.execSQL(IMPORT_TASKS_SCHEMA)
+        db.execSQL(EXPORT_TASKS_SCHEMA)
+        db.execSQL(EXPORT_TARGET_INDEX)
     }
 
     internal fun stageImport(uri: Uri): String {
@@ -112,6 +126,12 @@ class LocalLibrary internal constructor(
             .use { cursor -> buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) } }
         File(storageRoot, "documents").listFiles()?.forEach { file ->
             if (file.isFile && SNAPSHOT_NAME.matches(file.name) && file.name.substringBefore('.') !in referenced) file.delete()
+        }
+        val exports = readableDatabase.rawQuery("SELECT id FROM export_tasks", null).use { cursor ->
+            buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) }
+        }
+        File(storageRoot, "exports").listFiles()?.forEach { file ->
+            if (file.isFile && EXPORT_SNAPSHOT_NAME.matches(file.name) && file.name.substringBefore('.') !in exports) file.delete()
         }
     }
 
@@ -208,20 +228,121 @@ class LocalLibrary internal constructor(
         }
     }
 
-    fun exportNotes(documentId: String, destination: Uri): Int {
-        require(destination.scheme == ContentResolver.SCHEME_CONTENT) { "请选择系统文件选择器提供的导出位置" }
+    internal fun stageExport(documentId: String): String = synchronized(snapshotLock) {
         val notes = notesFor(documentId)
+        val id = UUID.randomUUID().toString()
+        val directory = File(storageRoot, "exports").apply {
+            if (!isDirectory && !mkdirs()) throw IOException("无法暂存笔记")
+        }
+        val temporary = File(directory, "$id.tmp")
+        val target = exportSnapshot(id)
         try {
             writeNotesMarkdown(notes) {
-                context.contentResolver.openOutputStream(destination, "wt") ?: throw IOException()
+                val file = FileOutputStream(temporary)
+                boundedExportOutput(object : FilterOutputStream(file) {
+                    override fun close() {
+                        try { file.fd.sync() } finally { super.close() }
+                    }
+                }, MAX_EXPORT_BYTES)
             }
-        } catch (_: SecurityException) {
-            throw UserFacingFailure("没有导出位置的写入权限；请重新选择位置")
-        } catch (_: IOException) {
-            throw UserFacingFailure("笔记导出未完成；目标可能有不完整文件，本机笔记未改动")
+            if (!temporary.renameTo(target)) throw IOException("无法暂存笔记")
+            val database = writableDatabase
+            database.beginTransaction()
+            try {
+                val count = database.rawQuery("SELECT count(*) FROM export_tasks", null).use { cursor ->
+                    check(cursor.moveToFirst())
+                    cursor.getInt(0)
+                }
+                if (count >= 8) throw UserFacingFailure("导出任务已满；请丢弃不需要的任务")
+                database.insertOrThrow("export_tasks", null, ContentValues().apply {
+                    put("id", id)
+                    put("note_count", notes.size)
+                    put("state", EXPORT_AWAITING)
+                    put("created_at", System.currentTimeMillis())
+                })
+                database.setTransactionSuccessful()
+            } finally {
+                database.endTransaction()
+            }
+            id
+        } catch (failure: Exception) {
+            target.delete()
+            throw failure
+        } finally {
+            temporary.delete()
         }
-        return notes.size
     }
+
+    internal fun exportTasks(): List<ExportTask> = readableDatabase.rawQuery(
+        "SELECT id, note_count, state FROM export_tasks ORDER BY created_at, id", null,
+    ).use { cursor ->
+        buildList { while (cursor.moveToNext()) add(ExportTask(cursor.getString(0), cursor.getInt(1), cursor.getString(2))) }
+    }
+
+    internal fun setExportTarget(id: String, destination: Uri): Boolean = synchronized(snapshotLock) {
+        require(destination.scheme == "content") { "请选择系统文件选择器提供的导出位置" }
+        if (!exportSnapshot(id).isFile) throw UserFacingFailure("导出快照丢失；未写入目标")
+        try {
+            writableDatabase.update("export_tasks", ContentValues().apply {
+                put("destination", destination.toString())
+                put("state", EXPORT_READY)
+            }, "id = ? AND state = ? AND destination IS NULL", arrayOf(id, EXPORT_AWAITING)) == 1
+        } catch (_: SQLiteConstraintException) {
+            throw UserFacingFailure("该位置已有待交付的导出任务；请先检查任务，不会覆盖它")
+        }
+    }
+
+    internal fun releaseUnusedExportGrant(destination: Uri) = synchronized(snapshotLock) {
+        val referenced = readableDatabase.rawQuery("SELECT 1 FROM export_tasks WHERE destination = ? LIMIT 1",
+            arrayOf(destination.toString())).use { it.moveToFirst() }
+        if (!referenced) try {
+            context.contentResolver.releasePersistableUriPermission(destination, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        } catch (_: SecurityException) {
+            Unit
+        }
+    }
+
+    internal fun reconcileExport(id: String) {
+        writableDatabase.update("export_tasks", ContentValues().apply { put("state", EXPORT_UNCERTAIN) },
+            "id = ? AND state = ?", arrayOf(id, EXPORT_WRITING))
+    }
+
+    internal fun deliverExport(id: String) {
+        val database = writableDatabase
+        val claimed = database.update("export_tasks", ContentValues().apply { put("state", EXPORT_WRITING) },
+            "id = ? AND state = ? AND destination IS NOT NULL", arrayOf(id, EXPORT_READY)) == 1
+        if (!claimed) return
+        try {
+            val destination = database.rawQuery("SELECT destination FROM export_tasks WHERE id = ?", arrayOf(id)).use {
+                check(it.moveToFirst())
+                Uri.parse(it.getString(0))
+            }
+            exportSnapshot(id).inputStream().use { input ->
+                (context.contentResolver.openOutputStream(destination, "wt") ?: throw IOException("无法打开导出位置")).use { output ->
+                    input.copyTo(output)
+                }
+            }
+            database.update("export_tasks", ContentValues().apply { put("state", EXPORT_DELIVERED) },
+                "id = ? AND state = ?", arrayOf(id, EXPORT_WRITING))
+        } catch (_: Exception) {
+            database.update("export_tasks", ContentValues().apply { put("state", EXPORT_UNCERTAIN) },
+                "id = ? AND state = ?", arrayOf(id, EXPORT_WRITING))
+        }
+    }
+
+    internal fun discardExport(id: String): Boolean = synchronized(snapshotLock) {
+        val destination = readableDatabase.rawQuery("SELECT destination FROM export_tasks WHERE id = ?",
+            arrayOf(id)).use { if (it.moveToFirst()) it.getString(0) else null }
+        val removed = writableDatabase.delete("export_tasks", "id = ? AND state != ? AND state != ?",
+            arrayOf(id, EXPORT_READY, EXPORT_WRITING)) == 1
+        if (removed) {
+            exportSnapshot(id).delete()
+            destination?.let { releaseUnusedExportGrant(Uri.parse(it)) }
+        }
+        removed
+    }
+
+    private fun exportSnapshot(id: String) = File(File(storageRoot, "exports"), "$id.md")
 
     fun readingPosition(document: LocalDocument): Int? = readableDatabase.rawQuery(
         "SELECT ordinal FROM reading_positions WHERE document_id = ? AND fingerprint = ?",
@@ -253,6 +374,17 @@ class LocalLibrary internal constructor(
     companion object {
         private val snapshotLock = Any()
         private val SNAPSHOT_NAME = Regex("[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\\.(txt|tmp)")
+        private val EXPORT_SNAPSHOT_NAME = Regex("[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\\.(md|tmp)")
+        private const val MAX_EXPORT_BYTES = 4 * 1024 * 1024
+        private const val EXPORT_TASKS_SCHEMA = """CREATE TABLE export_tasks (
+            id TEXT NOT NULL PRIMARY KEY,
+            note_count INTEGER NOT NULL,
+            state TEXT NOT NULL,
+            destination TEXT,
+            created_at INTEGER NOT NULL
+        )"""
+        private const val EXPORT_TARGET_INDEX = """CREATE UNIQUE INDEX export_target_active ON export_tasks(destination)
+            WHERE destination IS NOT NULL AND state IN ('ready', 'writing')"""
         private const val READING_POSITIONS_SCHEMA = """CREATE TABLE reading_positions (
             document_id TEXT NOT NULL PRIMARY KEY REFERENCES documents(id),
             fingerprint TEXT NOT NULL,

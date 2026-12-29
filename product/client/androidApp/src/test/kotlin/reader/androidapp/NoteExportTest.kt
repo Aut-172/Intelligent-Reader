@@ -39,4 +39,12 @@ class NoteExportTest {
         }
         assertThrows(IOException::class.java) { writeNotesMarkdown(listOf(LocalNote(0, "笔记"))) { output } }
     }
+
+    @Test fun boundedSnapshotRejectsOversizeUtf8AndClosesOutput() {
+        val output = ByteArrayOutputStream()
+        assertThrows(IOException::class.java) {
+            writeNotesMarkdown(listOf(LocalNote(0, "中文内容"))) { boundedExportOutput(output, 8) }
+        }
+        assertTrue(output.size() <= 8)
+    }
 }

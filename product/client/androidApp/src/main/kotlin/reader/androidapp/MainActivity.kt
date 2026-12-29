@@ -26,8 +26,11 @@ class MainActivity : Activity() {
     private lateinit var library: LocalLibrary
     private lateinit var scheduler: WorkManager
     private lateinit var importWork: LiveData<List<WorkInfo>>
+    private lateinit var exportWork: LiveData<List<WorkInfo>>
     private lateinit var importQueue: LinearLayout
+    private lateinit var exportQueue: LinearLayout
     private val importObserver = Observer<List<WorkInfo>> { refreshShelf() }
+    private val exportObserver = Observer<List<WorkInfo>> { refreshShelf() }
     private lateinit var status: TextView
     private lateinit var shelf: LinearLayout
     private lateinit var title: TextView
@@ -43,14 +46,15 @@ class MainActivity : Activity() {
     private var notes: List<LocalNote> = emptyList()
     private var selectedOrdinal: Int? = null
     private var page = 0
-    private var pendingExportDocumentId: String? = null
+    private var pendingExportTaskId: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pendingExportDocumentId = savedInstanceState?.getString(EXPORT_DOCUMENT_ID)
+        pendingExportTaskId = savedInstanceState?.getString(EXPORT_TASK_ID)
         library = LocalLibrary(applicationContext)
         scheduler = WorkManager.getInstance(applicationContext)
         importWork = scheduler.getWorkInfosByTagLiveData(IMPORT_WORK_TAG)
+        exportWork = scheduler.getWorkInfosByTagLiveData(EXPORT_WORK_TAG)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(16, 16, 16, 24)
@@ -64,6 +68,8 @@ class MainActivity : Activity() {
         content.addView(status)
         content.addView(label("本地导入任务"))
         importQueue = column(content)
+        content.addView(label("笔记导出任务"))
+        exportQueue = column(content)
         content.addView(label("文档库"))
         shelf = column(content)
         title = label("")
@@ -95,9 +101,11 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         importWork.observeForever(importObserver)
+        exportWork.observeForever(exportObserver)
         perform({
             library.collectUnreferencedSnapshots()
             library.importTasks().filter { it.error == null }.forEach { scheduler.enqueueImport(it.id) }
+            library.exportTasks().filter { it.state == EXPORT_READY }.forEach { scheduler.enqueueExport(it.id) }
         }) {
             refreshShelf()
         }
@@ -105,6 +113,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         importWork.removeObserver(importObserver)
+        exportWork.removeObserver(exportObserver)
         super.onStop()
     }
 
@@ -144,37 +153,68 @@ class MainActivity : Activity() {
     private fun chooseExportDestination() {
         val document = current ?: run { status.text = "请先打开文档"; return }
         if (notes.isEmpty()) { status.text = "当前文档没有可导出的笔记"; return }
-        if (pendingExportDocumentId != null) return
+        if (pendingExportTaskId != null) return
+        status.text = "正在暂存笔记快照…"
+        perform({ library.stageExport(document.id) }) { id ->
+            refreshShelf()
+            launchExportPicker(id)
+        }
+    }
+
+    private fun launchExportPicker(id: String) {
+        if (pendingExportTaskId != null) return
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "text/markdown"
             putExtra(Intent.EXTRA_TITLE, "reading-notes.md")
         }
-        pendingExportDocumentId = document.id
+        pendingExportTaskId = id
         status.text = "请选择导出位置；若要离线保留，请选择本机目录"
         try {
             startActivityForResult(intent, CREATE_NOTE_EXPORT)
         } catch (_: ActivityNotFoundException) {
-            pendingExportDocumentId = null
-            status.text = "系统文件选择器不可用，未导出笔记"
+            pendingExportTaskId = null
+            status.text = "系统文件选择器不可用；快照已保留，可稍后选择位置"
         }
     }
 
     private fun finishNoteExport(destination: Uri?) {
-        val documentId = pendingExportDocumentId
-        pendingExportDocumentId = null
-        if (destination == null || documentId == null) {
-            status.text = "笔记未导出"
+        val id = pendingExportTaskId
+        pendingExportTaskId = null
+        if (destination == null || id == null) {
+            status.text = "未选择导出位置；快照仍在本机，可稍后选择"
             return
         }
-        status.text = "正在导出笔记…"
-        perform({ library.exportNotes(documentId, destination) }) { count ->
-            status.text = "已导出 $count 条笔记"
+        try {
+            contentResolver.takePersistableUriPermission(destination, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        } catch (_: SecurityException) {
+            status.text = "无法持久保存该位置的写入授权；未写入，目标可能留有空文件。请另选位置"
+            refreshShelf()
+            return
+        }
+        status.text = "导出位置已保存，等待后台交付…"
+        perform({
+            try {
+                if (!library.setExportTarget(id, destination)) throw UserFacingFailure("导出任务已改变，未写入目标")
+            } catch (failure: Exception) {
+                library.releaseUnusedExportGrant(destination)
+                throw failure
+            }
+            runCatching { scheduler.enqueueExport(id) }.isSuccess
+        }) { scheduled ->
+            status.text = if (scheduled) "笔记快照已排队交付" else "快照和目标已保存；重新打开应用恢复调度"
+            refreshShelf()
         }
     }
 
     private fun refreshShelf() {
-        perform({ library.importTasks() to library.documents() }) { (tasks, documents) ->
+        perform({
+            library.exportTasks().filter { it.state == EXPORT_WRITING }.forEach { task ->
+                val work = scheduler.getWorkInfosForUniqueWork("$EXPORT_WORK_TAG:${task.id}").get()
+                if (work.all { it.state.isFinished }) library.reconcileExport(task.id)
+            }
+            Triple(library.importTasks(), library.exportTasks(), library.documents())
+        }) { (tasks, exports, documents) ->
             importQueue.removeAllViews()
             tasks.forEach { task ->
                 importQueue.addView(label("${task.title} · ${task.error ?: "等待或正在解析"}"))
@@ -196,6 +236,28 @@ class MainActivity : Activity() {
                         refreshShelf()
                     }
                 })
+            }
+            exportQueue.removeAllViews()
+            exports.forEach { task ->
+                val description = when (task.state) {
+                    EXPORT_AWAITING -> "等待选择位置（快照已保留）"
+                    EXPORT_READY -> "等待后台交付"
+                    EXPORT_WRITING -> "交付中或结果未知；不会自动重试"
+                    EXPORT_DELIVERED -> "已交付"
+                    else -> "结果未知，目标可能不完整；请检查目标文件，不会自动重试"
+                }
+                exportQueue.addView(label("${task.count} 条笔记 · $description"))
+                if (task.state == EXPORT_AWAITING) exportQueue.addView(button("为此快照选择位置") {
+                    launchExportPicker(task.id)
+                })
+                if (task.state == EXPORT_AWAITING || task.state == EXPORT_DELIVERED || task.state == EXPORT_UNCERTAIN) {
+                    exportQueue.addView(button("丢弃此导出任务") {
+                        perform({ library.discardExport(task.id) }) { discarded ->
+                            status.text = if (discarded) "已丢弃导出快照" else "正在交付，暂不可丢弃"
+                            refreshShelf()
+                        }
+                    })
+                }
             }
             shelf.removeAllViews()
             if (documents.isEmpty()) shelf.addView(label("暂无文档"))
@@ -314,7 +376,7 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        pendingExportDocumentId?.let { outState.putString(EXPORT_DOCUMENT_ID, it) }
+        pendingExportTaskId?.let { outState.putString(EXPORT_TASK_ID, it) }
     }
 
     override fun onDestroy() {
@@ -342,7 +404,7 @@ class MainActivity : Activity() {
     companion object {
         private const val PICK_DOCUMENT = 1
         private const val CREATE_NOTE_EXPORT = 2
-        private const val EXPORT_DOCUMENT_ID = "export_document_id"
+        private const val EXPORT_TASK_ID = "export_task_id"
         private const val PAGE_SIZE = 20
         private const val DISPLAY_LIMIT = 12_000
     }

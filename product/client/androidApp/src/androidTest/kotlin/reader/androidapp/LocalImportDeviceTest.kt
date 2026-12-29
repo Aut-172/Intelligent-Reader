@@ -113,6 +113,8 @@ class LocalImportDeviceTest {
 
     @Test fun v2UpgradeKeepsDocumentNoteAndPosition() = verifyUpgrade(2)
 
+    @Test fun v3UpgradeKeepsImportTasks() = verifyUpgrade(3)
+
     private fun verifyUpgrade(oldVersion: Int) {
         val document = LocalDocument("existing", "Existing", false, "test-fingerprint")
         context.openOrCreateDatabase(databaseName, Context.MODE_PRIVATE, null).use { previous ->
@@ -120,18 +122,20 @@ class LocalImportDeviceTest {
             previous.execSQL("CREATE TABLE notes (id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id), ordinal INTEGER NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
             previous.execSQL("INSERT INTO documents VALUES ('existing', 'Existing', 0, 'test-fingerprint', 1)")
             previous.execSQL("INSERT INTO notes VALUES ('note', 'existing', 2, 'Fixture note', 1)")
-            if (oldVersion == 2) {
+            if (oldVersion >= 2) {
                 previous.execSQL("CREATE TABLE reading_positions (document_id TEXT NOT NULL PRIMARY KEY REFERENCES documents(id), fingerprint TEXT NOT NULL, ordinal INTEGER NOT NULL CHECK (ordinal >= 0))")
                 previous.execSQL("INSERT INTO reading_positions VALUES ('existing', 'test-fingerprint', 2)")
             }
+            if (oldVersion == 3) previous.execSQL("CREATE TABLE import_tasks (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, markdown INTEGER NOT NULL, created_at INTEGER NOT NULL, error TEXT)")
             previous.version = oldVersion
         }
         library().use { library ->
-            assertEquals(3, library.writableDatabase.version)
+            assertEquals(4, library.writableDatabase.version)
             assertEquals(document, library.documents().single())
             assertEquals(LocalNote(2, "Fixture note"), library.notes(document).single())
-            assertEquals(if (oldVersion == 2) 2 else null, library.readingPosition(document))
+            assertEquals(if (oldVersion >= 2) 2 else null, library.readingPosition(document))
             assertTrue(library.importTasks().isEmpty())
+            assertTrue(library.exportTasks().isEmpty())
         }
     }
 }
