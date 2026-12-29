@@ -27,7 +27,11 @@ class UserFacingFailure(message: String) : IOException(message)
 
 internal data class ImportTask(val id: String, val title: String, val markdown: Boolean, val error: String?)
 
-class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "library.db", null, 3) {
+class LocalLibrary internal constructor(
+    private val context: Context, databaseName: String, private val storageRoot: File,
+) : SQLiteOpenHelper(context, databaseName, null, 3) {
+    constructor(context: Context) : this(context, "library.db", context.filesDir)
+
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
     }
@@ -64,7 +68,7 @@ class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "li
 
     internal fun stageImport(title: String, markdown: Boolean, open: () -> InputStream): String = synchronized(snapshotLock) {
         val id = UUID.randomUUID().toString()
-        val directory = File(context.filesDir, "documents").apply { mkdirs() }
+        val directory = File(storageRoot, "documents").apply { mkdirs() }
         val target = snapshot(id)
         val temporary = File(directory, "$id.tmp")
         try {
@@ -106,7 +110,7 @@ class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "li
     internal fun collectUnreferencedSnapshots() = synchronized(snapshotLock) {
         val referenced = readableDatabase.rawQuery("SELECT id FROM documents UNION SELECT id FROM import_tasks", null)
             .use { cursor -> buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) } }
-        File(context.filesDir, "documents").listFiles()?.forEach { file ->
+        File(storageRoot, "documents").listFiles()?.forEach { file ->
             if (file.isFile && SNAPSHOT_NAME.matches(file.name) && file.name.substringBefore('.') !in referenced) file.delete()
         }
     }
@@ -165,7 +169,7 @@ class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "li
         return discarded
     }
 
-    private fun snapshot(id: String) = File(File(context.filesDir, "documents"), "$id.txt")
+    private fun snapshot(id: String) = File(File(storageRoot, "documents"), "$id.txt")
 
     fun documents(): List<LocalDocument> = readableDatabase.rawQuery(
         "SELECT id, title, markdown, fingerprint FROM documents ORDER BY created_at DESC", null,
