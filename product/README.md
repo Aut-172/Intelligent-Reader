@@ -30,6 +30,8 @@ Windows 演示问答的 SSE 等待超出 3 秒会关闭本地流并轮询最终�
 
 可选 OCR：在当前终端配置 `READER_OCR_TESSERACT` 为可信本地 `tesseract.exe` 的绝对路径，`READER_OCR_TESSDATA` 为本地模型目录绝对路径，`READER_OCR_LANG` 为已安装的语言，例如 `eng` 或 `chi_sim+eng`。不自动搜索、安装或联网调用引擎。只处理无原生文本的 PDF 页面，OCR 结果进入本地索引；应用尝试清理临时图像和文本。OCR 受页数、像素和子进程执行时间限制，未成功的页面仍标 `OCR_REQUIRED`。无已索引块的失败文档或待 OCR 文档可以 `retry <document-id>` 再 `process`；有既有文本块的版本不重排锚点。首次验证请使用新建的本地测试库和合成扫描 PDF。
 
+选中文档后点 `Edit note` 可修改当前版本的笔记正文，不改变文档、版本或段落锚点。并发修改或已换版时不覆盖，需刷新后重试（PV-W24）。
+
 ## 服务端联调
 
 ```powershell
