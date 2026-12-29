@@ -286,18 +286,25 @@ private class DesktopReader {
             val notes = library.notes(document.id)
             val position = library.position(document.id)
             verifyVersion()
-            require(evidence == null || evidence.belongsTo(document) && blocks.any(evidence::matches)) {
+            val rendered = renderReaderContent(document, blocks, notes, position)
+            val excerpt = evidence?.takeIf { it.belongsTo(document) }?.let(rendered::excerptRange)
+            require(evidence == null || excerpt != null) {
                 "CITATION_CHANGED_REFRESH"
             }
-            renderReaderContent(document, blocks, notes, position)
-        }.then { rendered ->
+            rendered to excerpt
+        }.then { (rendered, excerpt) ->
             if (readerRequest == request && selected() == document) {
                 displayedDocument = document
                 displayedContent = rendered
                 content.text = rendered.text
                 val targetOffset = targetOrdinal?.let(rendered::offsetAt)
                 content.caretPosition = targetOffset ?: 0
+                excerpt?.let { range ->
+                    content.select(range.first, range.last + 1)
+                    content.requestFocusInWindow()
+                }
                 status.text = when {
+                    excerpt != null -> "Opened verified excerpt in block $targetOrdinal."
                     targetOffset != null -> "Opened block $targetOrdinal."
                     targetOrdinal != null -> "Result block is no longer available."
                     rendered.position?.let { it.stale || it.version != document.version } == true ->
@@ -363,12 +370,21 @@ private class DesktopReader {
     }
 }
 
-internal data class BlockAnchor(val ordinal: Int, val start: Int, val end: Int)
+internal data class BlockAnchor(val ordinal: Int, val start: Int, val bodyStart: Int, val end: Int)
 
 internal data class ReaderContent(val text: String, val anchors: List<BlockAnchor>, val position: Position?) {
     fun ordinalAt(offset: Int): Int? = anchors.firstOrNull { offset >= it.start && offset < it.end }?.ordinal
 
     fun offsetAt(ordinal: Int): Int? = anchors.firstOrNull { it.ordinal == ordinal }?.start
+
+    fun excerptRange(evidence: Evidence): IntRange? {
+        val anchor = anchors.firstOrNull { it.ordinal == evidence.ordinal } ?: return null
+        val bodyLength = anchor.end - anchor.bodyStart - 1
+        if (evidence.text.isEmpty() || evidence.start !in 0..(bodyLength - evidence.text.length)) return null
+        val start = anchor.bodyStart + evidence.start
+        return if (text.regionMatches(start, evidence.text, 0, evidence.text.length))
+            start until start + evidence.text.length else null
+    }
 
     fun resumeOffset(version: String?): Int? = position?.takeIf { !it.stale && it.version == version }
         ?.let { saved -> offsetAt(saved.ordinal) }
@@ -393,8 +409,9 @@ internal fun renderReaderContent(document: Document, blocks: List<Block>, notes:
             appendLine()
             val start = length
             appendLine("[${block.ordinal}] ${block.page?.let { "Page $it" } ?: block.heading.orEmpty()}")
+            val bodyStart = length
             appendLine(block.text)
-            anchors += BlockAnchor(block.ordinal, start, length)
+            anchors += BlockAnchor(block.ordinal, start, bodyStart, length)
         }
         if (notes.isNotEmpty()) appendLine("\nNotes")
         notes.forEach { appendLine("[${it.ordinal}${if (it.stale) ", stale" else ""}] ${it.text}") }

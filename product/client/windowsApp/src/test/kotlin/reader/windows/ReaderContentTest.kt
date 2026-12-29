@@ -58,4 +58,15 @@ class ReaderContentTest {
         assertFalse(evidence.matches(blocks.last().copy(ordinal = 3)))
         assertFalse(evidence.copy(start = -1).matches(blocks.last()))
     }
+
+    @Test fun selectsOnlyTheExactExcerptAndNotHeadingOrNeighboringBlocks() {
+        val rendered = renderReaderContent(document, blocks, emptyList(), null)
+        val evidence = Evidence(document.id, document.version, 8, 7, "paragraph")
+        val exactStart = rendered.text.indexOf("Second paragraph") + 7
+        assertEquals(exactStart until exactStart + evidence.text.length, rendered.excerptRange(evidence))
+        assertNull(rendered.excerptRange(evidence.copy(text = "paragraph\n")))
+        assertNull(rendered.excerptRange(evidence.copy(start = Int.MAX_VALUE)))
+        assertNull(rendered.excerptRange(evidence.copy(start = 0, text = "Page 2")))
+        assertNull(rendered.excerptRange(evidence.copy(start = 7, text = "different")))
+    }
 }
