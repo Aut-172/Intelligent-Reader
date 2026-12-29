@@ -263,6 +263,30 @@ class LocalLibrary internal constructor(
 
     fun notes(document: LocalDocument): List<LocalNote> = notesFor(document.id)
 
+    internal fun recentNotes(document: LocalDocument): List<EditableNote> {
+        val valid = readableDatabase.rawQuery(
+            "SELECT 1 FROM documents WHERE id = ? AND fingerprint = ?",
+            arrayOf(document.id, document.fingerprint),
+        ).use { it.moveToFirst() }
+        if (!valid) throw UserFacingFailure("当前文档已失效，请从文档库重新打开")
+        return readableDatabase.rawQuery(
+            "SELECT id, ordinal, body FROM notes WHERE document_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 20",
+            arrayOf(document.id),
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(EditableNote(cursor.getString(0), cursor.getInt(1), cursor.getString(2)))
+            }
+        }
+    }
+
+    internal fun currentNote(document: LocalDocument, id: String): EditableNote? = readableDatabase.rawQuery(
+        "SELECT n.id, n.ordinal, n.body FROM notes n JOIN documents d ON n.document_id = d.id " +
+            "WHERE n.id = ? AND d.id = ? AND d.fingerprint = ?",
+        arrayOf(id, document.id, document.fingerprint),
+    ).use { cursor ->
+        if (cursor.moveToFirst()) EditableNote(cursor.getString(0), cursor.getInt(1), cursor.getString(2)) else null
+    }
+
     internal fun editableNotes(document: LocalDocument, ordinal: Int): List<EditableNote> = readableDatabase.rawQuery(
         "SELECT id, ordinal, body FROM notes WHERE document_id = ? AND ordinal = ? ORDER BY created_at DESC, rowid DESC",
         arrayOf(document.id, ordinal.toString()),

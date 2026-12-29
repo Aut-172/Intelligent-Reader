@@ -43,6 +43,7 @@ class MainActivity : Activity() {
     private lateinit var selection: TextView
     private lateinit var contentScroll: ScrollView
     private lateinit var noteList: LinearLayout
+    private lateinit var noteIndex: LinearLayout
     private lateinit var hits: LinearLayout
     private lateinit var query: EditText
     private lateinit var searchScope: Button
@@ -55,6 +56,7 @@ class MainActivity : Activity() {
     private var selectedNotes: List<EditableNote> = emptyList()
     private var selectedOrdinal: Int? = null
     private var noteGeneration = 0
+    private var noteIndexGeneration = 0
     private var page = 0
     private var pendingExportTaskId: String? = null
 
@@ -106,6 +108,8 @@ class MainActivity : Activity() {
         pages = column(content)
         selection = label("选择段落查看完整内容并添加笔记")
         content.addView(selection)
+        content.addView(button("查看当前文档笔记（最近 20 条）") { loadNoteIndex() })
+        noteIndex = column(content)
         content.addView(label("当前段落的笔记"))
         noteList = column(content)
         noteInput = EditText(this).apply { hint = "写下本地笔记（最多 4000 字）" }
@@ -288,6 +292,8 @@ class MainActivity : Activity() {
     private fun open(document: LocalDocument, target: SearchHit? = null) {
         val generation = ++searchGeneration
         noteGeneration++
+        noteIndexGeneration++
+        noteIndex.removeAllViews()
         status.text = "正在打开 ${document.title}…"
         perform({ Triple(library.blocks(document), library.notes(document), library.readingPosition(document)) }) { result ->
             if (generation != searchGeneration) return@perform
@@ -330,6 +336,52 @@ class MainActivity : Activity() {
         val document = current ?: return
         select(block, hit)
         perform({ library.saveReadingPosition(document, block.ordinal) }) { }
+    }
+
+    private fun loadNoteIndex() {
+        val document = current ?: run { status.text = "请先打开文档"; return }
+        val generation = ++noteIndexGeneration
+        noteIndex.removeAllViews()
+        noteIndex.addView(label("正在读取本机笔记…"))
+        perform({ library.recentNotes(document) }, {
+            if (generation == noteIndexGeneration) noteIndex.removeAllViews()
+        }) { entries ->
+            if (generation != noteIndexGeneration || current != document) return@perform
+            noteIndex.removeAllViews()
+            val valid = entries.filter { restoreBlockIndex(blocks, it.ordinal) != null }
+            if (valid.isEmpty()) noteIndex.addView(label("当前文档没有可定位的笔记"))
+            valid.forEach { entry ->
+                val preview = entry.body.replace(Regex("\\s+"), " ").take(80)
+                noteIndex.addView(button("段落 ${entry.ordinal} · $preview") {
+                    openNoteEntry(document, entry)
+                })
+            }
+            if (valid.size != entries.size) noteIndex.addView(label("已跳过 ${entries.size - valid.size} 条失效段落笔记"))
+            status.text = "本机笔记：显示 ${valid.size} 条（最多 20 条）"
+        }
+    }
+
+    private fun openNoteEntry(document: LocalDocument, entry: EditableNote) {
+        if (current != document) { status.text = "文档已切换，请重新查看笔记"; return }
+        val generation = ++noteIndexGeneration
+        perform({ library.currentNote(document, entry.id) }) { latest ->
+            if (generation != noteIndexGeneration || current != document) return@perform
+            val index = restoreBlockIndex(blocks, entry.ordinal)
+            if (latest != entry || index == null) {
+                status.text = "笔记或段落已变化，请重新查看笔记"
+                noteIndex.removeAllViews()
+                return@perform
+            }
+            showPage(index / PAGE_SIZE)
+            read(blocks[index])
+            scrollToSelection()
+            status.text = "已定位到段落 ${entry.ordinal}"
+        }
+    }
+
+    private fun invalidateNoteIndex() {
+        noteIndexGeneration++
+        noteIndex.removeAllViews()
     }
 
     private fun select(block: TextBlock, hit: SearchHit? = null) {
@@ -402,9 +454,12 @@ class MainActivity : Activity() {
                 save.isEnabled = true
             }
         }) { result ->
-            if (current?.id != document.id || selectedOrdinal != note.ordinal) return@perform
-            if (result.first) notes = result.second
-            if (generation != noteGeneration) return@perform
+            if (current != document) return@perform
+            if (result.first) {
+                notes = result.second
+                invalidateNoteIndex()
+            }
+            if (selectedOrdinal != note.ordinal || generation != noteGeneration) return@perform
             if (result.first) {
                 selectedNotes = result.third
                 renderSelectedNotes()
@@ -474,6 +529,7 @@ class MainActivity : Activity() {
         }) { saved ->
             if (current?.id != document.id) return@perform
             notes = saved
+            invalidateNoteIndex()
             if (selectedOrdinal == ordinal) {
                 noteInput.text.clear()
                 blocks.firstOrNull { it.ordinal == ordinal }?.let { select(it) }
