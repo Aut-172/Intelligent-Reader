@@ -7,14 +7,18 @@ import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -28,6 +32,7 @@ class SyncDeletionTest {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private ObjectMapper mapper;
     @Autowired private SyncService sync;
+    @Autowired private SyncCursor cursors;
 
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry registry) {
@@ -48,7 +53,7 @@ class SyncDeletionTest {
 
     @Test
     void propagatesDeletionAndDoesNotReviveItOnReplayOrStaleEdit() {
-        UUID account = newAccount();
+        UUID account = newAccount(jdbc);
         UUID entity = UUID.randomUUID();
         var writer = peer();
         var offlinePeer = peer();
@@ -61,7 +66,7 @@ class SyncDeletionTest {
             assertThat(change.deleted()).isFalse();
         });
 
-        delete(account, writer, entity);
+        delete(sync, account, writer, entity);
         assertThat(sync.push(account, writer.session(), writer.device(), "create-note", create)).isEqualTo(created);
         assertConflict("REVISION_CONFLICT", () -> sync.push(account, offlinePeer.session(), offlinePeer.device(),
                 "offline-edit", upsert(offlinePeer, entity, 1, 1)));
@@ -69,18 +74,18 @@ class SyncDeletionTest {
         var afterDelete = sync.pull(account, offlinePeer.session(), beforeDelete.nextCursor(), 1);
         assertDeletion(afterDelete, entity);
         assertThat(sync.pull(account, offlinePeer.session(), afterDelete.nextCursor(), 1).changes()).isEmpty();
-        assertRetained(account, entity);
+        assertRetained(jdbc, account, entity);
     }
 
     @Test
     void oldEpochRequiresRebaseAndReplayStillDeliversTheDeletion() {
-        UUID account = newAccount();
+        UUID account = newAccount(jdbc);
         UUID entity = UUID.randomUUID();
         var writer = peer();
         var offlinePeer = peer();
         sync.push(account, writer.session(), writer.device(), "create-note", upsert(writer, entity, 0, 1));
         var beforeDelete = sync.pull(account, offlinePeer.session(), null, 1);
-        delete(account, writer, entity);
+        delete(sync, account, writer, entity);
         jdbc.update("UPDATE identity_sync.account SET sync_epoch=2 WHERE id=?", account);
 
         assertConflict("REBASE_REQUIRED", () -> sync.pull(account, offlinePeer.session(), beforeDelete.nextCursor(), 1));
@@ -92,10 +97,56 @@ class SyncDeletionTest {
         assertDeletion(sync.pull(account, offlinePeer.session(), firstPage.nextCursor(), 1), entity);
         assertConflict("REVISION_CONFLICT", () -> sync.push(account, offlinePeer.session(), offlinePeer.device(),
                 "restamped-edit", upsert(offlinePeer, entity, 1, 2)));
-        assertRetained(account, entity);
+        assertRetained(jdbc, account, entity);
     }
 
-    private UUID newAccount() {
+    @Test
+    void advancingTheEpochAfterRestoreDoesNotRecoverMissingDeletions() {
+        jdbc.execute("CREATE DATABASE sync_recovery_source TEMPLATE template0");
+        var sourceData = recoveryDatabase("sync_recovery_source");
+        Flyway.configure().dataSource(sourceData).load().migrate();
+        var sourceJdbc = new JdbcTemplate(sourceData);
+        var sourceTransactions = new TransactionTemplate(new DataSourceTransactionManager(sourceData));
+        var source = new SyncService(sourceJdbc, mapper, cursors);
+        UUID account = newAccount(sourceJdbc);
+        UUID entity = UUID.randomUUID();
+        var writer = peer();
+        var offlinePeer = peer();
+        sourceTransactions.executeWithoutResult(status -> source.push(account, writer.session(), writer.device(),
+                "create-note", upsert(writer, entity, 0, 1)));
+        var oldCursor = source.pull(account, offlinePeer.session(), null, 1).nextCursor();
+        jdbc.execute("CREATE DATABASE sync_recovery_before TEMPLATE sync_recovery_source");
+        sourceTransactions.executeWithoutResult(status -> delete(source, account, writer, entity));
+        jdbc.execute("CREATE DATABASE sync_recovery_after TEMPLATE sync_recovery_source");
+
+        var beforeJdbc = new JdbcTemplate(recoveryDatabase("sync_recovery_before"));
+        beforeJdbc.update("UPDATE identity_sync.account SET sync_epoch=2 WHERE id=?", account);
+        var before = new SyncService(beforeJdbc, mapper, cursors);
+        assertConflict("REBASE_REQUIRED", () -> before.pull(account, offlinePeer.session(), oldCursor, 1));
+        var incompleteHistory = before.pull(account, offlinePeer.session(), null, 100);
+        assertThat(incompleteHistory.serverRevision()).isEqualTo(1);
+        assertThat(incompleteHistory.changes()).singleElement().satisfies(change -> {
+            assertThat(change.entityId()).isEqualTo(entity);
+            assertThat(change.deleted()).isFalse();
+        });
+        assertThat(beforeJdbc.queryForObject("SELECT count(*) FROM identity_sync.tombstone WHERE account_id=? AND entity_id=?",
+                Long.class, account, entity)).isZero();
+
+        var afterJdbc = new JdbcTemplate(recoveryDatabase("sync_recovery_after"));
+        afterJdbc.update("UPDATE identity_sync.account SET sync_epoch=2 WHERE id=?", account);
+        var after = new SyncService(afterJdbc, mapper, cursors);
+        assertConflict("REBASE_REQUIRED", () -> after.pull(account, offlinePeer.session(), oldCursor, 1));
+        var firstPage = after.pull(account, offlinePeer.session(), null, 1);
+        assertThat(firstPage.syncEpoch()).isEqualTo(2);
+        assertDeletion(after.pull(account, offlinePeer.session(), firstPage.nextCursor(), 1), entity);
+        assertRetained(afterJdbc, account, entity);
+    }
+
+    private static DriverManagerDataSource recoveryDatabase(String database) {
+        return new DriverManagerDataSource(postgres.getJdbcUrl("postgres", database), "postgres", "");
+    }
+
+    private static UUID newAccount(JdbcTemplate jdbc) {
         UUID account = UUID.randomUUID();
         jdbc.update("INSERT INTO identity_sync.account (id,login_name,password_hash) VALUES (?,?,?)",
                 account, account.toString(), "unused-service-test-password-hash");
@@ -109,7 +160,7 @@ class SyncDeletionTest {
                 Instant.now())));
     }
 
-    private void delete(UUID account, Peer peer, UUID entity) {
+    private static void delete(SyncService sync, UUID account, Peer peer, UUID entity) {
         var operation = new SyncContract.Operation(UUID.randomUUID(), "SHORT_NOTE", entity, "DELETE", 1L, 1L,
                 1, null, Instant.now());
         var result = sync.push(account, peer.session(), peer.device(), "delete-note",
@@ -128,7 +179,7 @@ class SyncDeletionTest {
         });
     }
 
-    private void assertRetained(UUID account, UUID entity) {
+    private static void assertRetained(JdbcTemplate jdbc, UUID account, UUID entity) {
         assertThat(jdbc.queryForObject("SELECT revision FROM identity_sync.tombstone WHERE account_id=? AND entity_id=?",
                 Long.class, account, entity)).isEqualTo(2L);
     }
