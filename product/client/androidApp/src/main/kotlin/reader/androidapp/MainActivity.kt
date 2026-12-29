@@ -57,6 +57,9 @@ class MainActivity : Activity() {
         }
         content.addView(label("智能阅读器 · 本地文档"))
         content.addView(button("导入 TXT / Markdown") { pickFile() })
+        content.addView(button("预览本地 PDF（不导入）") {
+            startActivity(Intent(this, PdfPreviewActivity::class.java))
+        })
         status = label("内容仅保存在本机。选择文件开始阅读。")
         content.addView(status)
         content.addView(label("本地导入任务"))

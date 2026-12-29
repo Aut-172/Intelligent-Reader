@@ -4,6 +4,7 @@
         android:allowBackup="false"
         android:label="智能阅读器"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".PdfPreviewActivity" android:exported="false" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
