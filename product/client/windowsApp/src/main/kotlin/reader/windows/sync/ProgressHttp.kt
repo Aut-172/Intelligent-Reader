@@ -2,13 +2,23 @@ package reader.windows.sync
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.net.http.HttpTimeoutException
+import java.nio.ByteBuffer
 import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Flow
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 internal class ProgressHttp(origin: URI, private val token: String, private val session: UUID, private val device: UUID) : ProgressRemote {
     private val mapper = ObjectMapper()
@@ -73,8 +83,28 @@ internal class ProgressHttp(origin: URI, private val token: String, private val 
         .header("Accept", "application/json").header("X-Contract-Version", "1").header("Authorization", "Bearer $token")
 
     private fun send(request: HttpRequest): JsonNode {
-        val response = client.send(request, HttpResponse.BodyHandlers.ofString())
-        check(response.body().length <= 450_000) { "SYNC_INVALID_RESPONSE" }
+        val started = System.nanoTime()
+        val pending = client.sendAsync(request, HttpResponse.BodyHandler { BoundedBody() })
+        val response = try {
+            val remaining = request.timeout().orElseThrow().toNanos() - (System.nanoTime() - started)
+            if (remaining <= 0) throw TimeoutException()
+            pending.get(remaining, TimeUnit.NANOSECONDS)
+        } catch (exception: InterruptedException) {
+            pending.cancel(true)
+            throw exception
+        } catch (exception: TimeoutException) {
+            pending.cancel(true)
+            throw HttpTimeoutException("SYNC_RESPONSE_TIMEOUT")
+        } catch (exception: ExecutionException) {
+            if (generateSequence(exception.cause) { it.cause }.any { it is ResponseTooLarge }) {
+                error("SYNC_INVALID_RESPONSE")
+            }
+            when (val cause = exception.cause) {
+                is IOException -> throw cause
+                is RuntimeException -> throw cause
+                else -> throw IOException("SYNC_HTTP_EXCHANGE_FAILED", cause)
+            }
+        }
         val payload = runCatching { mapper.readTree(response.body()) }.getOrNull()
         if (response.statusCode() != 200) {
             val code = payload?.path("code")?.asText()?.takeIf { it.matches(Regex("[A-Z_]{3,64}")) }
@@ -82,5 +112,42 @@ internal class ProgressHttp(origin: URI, private val token: String, private val 
             throw SyncRejected(code, response.statusCode() == 409)
         }
         return checkNotNull(payload?.takeIf(JsonNode::isObject)) { "SYNC_INVALID_RESPONSE" }
+    }
+
+    private class BoundedBody : HttpResponse.BodySubscriber<ByteArray> {
+        private val bytes = ByteArrayOutputStream()
+        private val result = CompletableFuture<ByteArray>()
+        private lateinit var subscription: Flow.Subscription
+
+        override fun getBody(): CompletionStage<ByteArray> = result
+
+        override fun onSubscribe(subscription: Flow.Subscription) {
+            this.subscription = subscription
+            subscription.request(1)
+        }
+
+        override fun onNext(buffers: List<ByteBuffer>) {
+            if (result.isDone) return
+            for (buffer in buffers) {
+                if (buffer.remaining() > MAX_RESPONSE_BYTES - bytes.size()) {
+                    result.completeExceptionally(ResponseTooLarge())
+                    subscription.cancel()
+                    return
+                }
+                val chunk = ByteArray(buffer.remaining())
+                buffer.get(chunk)
+                bytes.write(chunk)
+            }
+            subscription.request(1)
+        }
+
+        override fun onError(error: Throwable) { result.completeExceptionally(error) }
+        override fun onComplete() { result.complete(bytes.toByteArray()) }
+    }
+
+    private class ResponseTooLarge : IOException("SYNC_INVALID_RESPONSE")
+
+    private companion object {
+        const val MAX_RESPONSE_BYTES = 450_000
     }
 }
