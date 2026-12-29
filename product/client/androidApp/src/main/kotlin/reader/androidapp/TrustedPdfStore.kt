@@ -14,9 +14,14 @@ import java.util.UUID
 
 internal class TrustedPdfStore(private val context: Context) {
     private val directory = File(context.filesDir, "trusted-pdf")
+    private val pages = context.getSharedPreferences("trusted-pdf-pages", Context.MODE_PRIVATE)
 
     fun cleanupAbandoned() = synchronized(publishLock) {
         cleanupPendingLocked()
+        val existing = entries().toSet()
+        pages.all.keys.filter { it !in existing }.takeIf { it.isNotEmpty() }?.let { stale ->
+            pages.edit().apply { stale.forEach { remove(it) } }.commit()
+        }
     }
 
     private fun cleanupPendingLocked() {
@@ -83,9 +88,22 @@ internal class TrustedPdfStore(private val context: Context) {
         return if (file.isFile && file.length() in 1..PdfPagePreview.MAX_FILE_BYTES) Uri.fromFile(file) else null
     }
 
-    fun remove(id: String): Boolean {
-        if (!id.matches(ENTRY_ID)) return false
-        return File(directory, "$id.pdf").delete()
+    fun readingPage(id: String): Int {
+        if (open(id) == null) return 0
+        return pages.getInt(id, 0).takeIf { it in 0 until PdfPagePreview.MAX_PAGES } ?: 0
+    }
+
+    fun saveReadingPage(id: String, page: Int) = synchronized(publishLock) {
+        if (page in 0 until PdfPagePreview.MAX_PAGES && open(id) != null) {
+            pages.edit().putInt(id, page).apply()
+        }
+    }
+
+    fun remove(id: String): Boolean = synchronized(publishLock) {
+        if (!id.matches(ENTRY_ID)) return@synchronized false
+        val removed = File(directory, "$id.pdf").delete()
+        if (removed) pages.edit().remove(id).commit()
+        removed
     }
 
     companion object {

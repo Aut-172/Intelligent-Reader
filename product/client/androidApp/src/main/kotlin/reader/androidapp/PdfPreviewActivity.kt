@@ -71,8 +71,8 @@ class PdfPreviewActivity : Activity() {
         refreshSaved()
         savedId = savedInstanceState?.getString("pdf_saved_id")
         selected = if (savedId != null) store.open(savedId!!) else savedInstanceState?.getParcelable("pdf_uri") ?: intent.data
-        page = savedInstanceState?.getInt("pdf_page") ?: 0
-        selected?.let { show(page) }
+        page = restoredPdfPage(savedInstanceState?.getInt("pdf_page"), savedId?.let(store::readingPage) ?: 0)
+        selected?.let { show(page, fallbackToFirst = true) }
     }
 
     private fun refreshSaved() {
@@ -92,9 +92,9 @@ class PdfPreviewActivity : Activity() {
                     } else {
                         savedId = id
                         selected = uri
-                        page = 0
+                        page = store.readingPage(id)
                         pageCount = 0
-                        show(0)
+                        show(page, fallbackToFirst = true)
                     }
                 }
             })
@@ -107,6 +107,7 @@ class PdfPreviewActivity : Activity() {
                             savedId = null
                             selected = null
                             generation++
+                            requestedPage = null
                             clearImage()
                             pageCount = 0
                             updateNavigation()
@@ -184,7 +185,7 @@ class PdfPreviewActivity : Activity() {
         show(0)
     }
 
-    private fun show(index: Int) {
+    private fun show(index: Int, fallbackToFirst: Boolean = false) {
         if (importing) return
         val uri = selected ?: return
         if (pageCount != 0 && index !in 0 until pageCount) return
@@ -210,6 +211,10 @@ class PdfPreviewActivity : Activity() {
                 }
                 if (rendered == null) {
                     requestedPage = null
+                    if (fallbackToFirst && index != 0) {
+                        show(0)
+                        return@runOnUiThread
+                    }
                     message.text = when (val failure = result.exceptionOrNull()) {
                         is PdfPreviewFailure -> failure.message
                         is SecurityException -> "没有读取权限或 PDF 受保护；请重新选择可信本地文件"
@@ -223,6 +228,7 @@ class PdfPreviewActivity : Activity() {
                     page = rendered.index
                     pageCount = rendered.pageCount
                     requestedPage = null
+                    savedId?.let { store.saveReadingPage(it, page) }
                     message.text = "第 ${page + 1} / $pageCount 页 · ${if (savedId == null) "临时预览" else "私有 PDF 副本"}"
                 }
                 updateNavigation()
@@ -261,3 +267,6 @@ class PdfPreviewActivity : Activity() {
         private const val PICK_PDF = 1
     }
 }
+
+internal fun restoredPdfPage(savedPage: Int?, storedPage: Int): Int =
+    (savedPage ?: storedPage).takeIf { it in 0 until PdfPagePreview.MAX_PAGES } ?: 0

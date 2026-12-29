@@ -3,6 +3,7 @@ package reader.androidapp
 import android.content.Intent
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -21,15 +22,95 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TrustedPdfStoreDeviceTest {
-    private fun syntheticPdf(): ByteArray {
+    private fun syntheticPdf(pageCount: Int = 1): ByteArray {
         val document = PdfDocument()
         return try {
-            val page = document.startPage(PdfDocument.PageInfo.Builder(240, 320, 1).create())
-            document.finishPage(page)
+            repeat(pageCount) { index ->
+                val page = document.startPage(PdfDocument.PageInfo.Builder(240, 320, index + 1).create())
+                document.finishPage(page)
+            }
             ByteArrayOutputStream().also { document.writeTo(it) }.toByteArray()
         } finally {
             document.close()
         }
+    }
+
+    @Test fun resumesOnlyImportedPdfAndClearsPositionOnRemoval() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val store = TrustedPdfStore(context)
+        val bytes = syntheticPdf(2)
+        val firstId = store.publish(ByteArrayInputStream(bytes), bytes.size.toLong())
+        val secondId = store.publish(ByteArrayInputStream(bytes), bytes.size.toLong())
+        var activity: PdfPreviewActivity? = null
+        try {
+            activity = instrumentation.startActivitySync(
+                Intent(context, PdfPreviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ) as PdfPreviewActivity
+            openSavedPdf(instrumentation, requireNotNull(activity), firstId)
+            awaitPage(instrumentation, requireNotNull(activity), 1)
+            val next = PdfPreviewActivity::class.java.getDeclaredField("next").apply { isAccessible = true }
+                .get(activity) as Button
+            instrumentation.runOnMainSync {
+                next.performClick()
+                assertEquals(0, TrustedPdfStore(context).readingPage(firstId))
+            }
+            awaitPage(instrumentation, requireNotNull(activity), 2)
+            assertEquals(1, TrustedPdfStore(context).readingPage(firstId))
+            assertEquals(0, TrustedPdfStore(context).readingPage(secondId))
+
+            instrumentation.runOnMainSync { activity?.finish() }
+            activity = instrumentation.startActivitySync(
+                Intent(context, PdfPreviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ) as PdfPreviewActivity
+            openSavedPdf(instrumentation, requireNotNull(activity), firstId)
+            awaitPage(instrumentation, requireNotNull(activity), 2)
+
+            context.getSharedPreferences("trusted-pdf-pages", 0).edit().putInt(firstId, 400).commit()
+            instrumentation.runOnMainSync { activity?.finish() }
+            activity = instrumentation.startActivitySync(
+                Intent(context, PdfPreviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ) as PdfPreviewActivity
+            openSavedPdf(instrumentation, requireNotNull(activity), firstId)
+            awaitPage(instrumentation, requireNotNull(activity), 1)
+            assertEquals(0, TrustedPdfStore(context).readingPage(firstId))
+            instrumentation.runOnMainSync {
+                val saved = Bundle()
+                PdfPreviewActivity::class.java.getDeclaredMethod("onSaveInstanceState", Bundle::class.java).apply {
+                    isAccessible = true
+                }.invoke(activity, saved)
+                assertEquals(0, saved.getInt("pdf_page"))
+            }
+        } finally {
+            activity?.let { current -> instrumentation.runOnMainSync { current.finish() } }
+            assertTrue(store.remove(firstId))
+            assertEquals(0, TrustedPdfStore(context).readingPage(firstId))
+            assertFalse(context.getSharedPreferences("trusted-pdf-pages", 0).contains(firstId))
+            assertTrue(store.remove(secondId))
+        }
+    }
+
+    private fun openSavedPdf(instrumentation: android.app.Instrumentation, activity: PdfPreviewActivity, id: String) {
+        val list = PdfPreviewActivity::class.java.getDeclaredField("savedList").apply { isAccessible = true }
+            .get(activity) as LinearLayout
+        val row = (0 until list.childCount).map { list.getChildAt(it) }
+            .filterIsInstance<LinearLayout>().first { (it.getChildAt(0) as Button).text.contains(id.take(8)) }
+        instrumentation.runOnMainSync { (row.getChildAt(0) as Button).performClick() }
+    }
+
+    private fun awaitPage(instrumentation: android.app.Instrumentation, activity: PdfPreviewActivity, number: Int) {
+        val message = PdfPreviewActivity::class.java.getDeclaredField("message").apply { isAccessible = true }
+            .get(activity) as TextView
+        val shown = AtomicBoolean(false)
+        val deadline = System.currentTimeMillis() + 8_000
+        while (!shown.get() && System.currentTimeMillis() < deadline) {
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                shown.set(message.text.contains("第 $number / 2 页 · 私有 PDF 副本"))
+            }
+            Thread.sleep(30)
+        }
+        assertTrue("page $number did not render", shown.get())
     }
 
     @Test fun publishesValidatedSnapshotAndReopensFromNewActivity() {
