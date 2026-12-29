@@ -26,6 +26,19 @@ internal fun runSync(args: Array<String>, path: Path) {
             if (readlnOrNull() == "YES") println(sync.push(args[2])) else println("SYNC_NOT_SENT")
         }
         "status" -> { need(2); sync.outbox().forEach(::println); sync.observed().forEach(::println) }
+        "inspect" -> {
+            need(3)
+            val result = sync.inspect(args[2])
+            println(result.operation)
+            println("Queued: ${result.queuedPercent}%; base revision: ${result.baseRevision}; current local version: ${result.currentLocalVersion}")
+            val observed = result.lastObserved
+            println(when {
+                observed == null -> "No remote progress observed in this local snapshot."
+                observed.deleted -> "Last observed: deleted at revision ${observed.revision}."
+                else -> "Last observed: ${observed.percent}% at revision ${observed.revision}."
+            })
+            println("Snapshot only. No request sent and no reading progress changed.")
+        }
         "discard" -> { need(3); println(sync.discard(args[2])); println("Local discard cannot undo a request the gateway already accepted.") }
         else -> throw IllegalArgumentException("INVALID_SYNC_COMMAND (see help)")
     }

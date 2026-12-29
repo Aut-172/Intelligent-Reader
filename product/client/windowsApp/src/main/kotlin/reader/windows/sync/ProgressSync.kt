@@ -18,6 +18,8 @@ internal data class RebaseResult(val epoch: Long, val observedCount: Int)
 internal data class OutboxItem(val id: String, val document: String, val version: String, val entity: String,
                                val status: String, val body: String, val error: String?, val confirmed: Long?)
 internal data class OutboxSummary(val id: String, val version: String, val status: String, val error: String?, val confirmed: Long?)
+internal data class ProgressInspection(val operation: OutboxSummary, val queuedPercent: Int, val baseRevision: Long,
+                                       val currentLocalVersion: Boolean, val lastObserved: RemoteProgress?)
 internal class SyncRejected(val code: String, val conflict: Boolean) : IllegalStateException(code)
 
 internal interface ProgressRemote {
@@ -151,6 +153,23 @@ internal class ProgressSync(database: Path, private val scope: String, private v
 
     fun outbox(): List<OutboxSummary> = storage.read { database ->
         database.rows("$SELECT_OUTBOX WHERE scope=? ORDER BY rowid", scope, map = ::item).map(::summary)
+    }
+
+    fun inspect(id: String): ProgressInspection = storage.read { database ->
+        requireNotNull(database.rows("""SELECT o.id,o.version_hash,o.status,o.error_code,o.confirmed_revision,o.body,
+            d.current_hash,r.entity_id,r.revision,r.version_hash,r.percent,r.deleted
+            FROM progress_outbox o LEFT JOIN document d ON d.id=o.document_id
+            LEFT JOIN remote_progress r ON r.scope=o.scope AND r.entity_id=o.entity_id
+            WHERE o.scope=? AND o.id=?""", scope, id) {
+            val operation = OutboxSummary(getString(1), getString(2), getString(3), getString(4),
+                (getObject(5) as? Number)?.toLong())
+            val payload = mapper.readTree(getString(6)).at("/operations/0")
+            val observed = getString(8)?.let { entity ->
+                RemoteProgress(entity, getLong(9), getString(10), getObject(11) as? Int, getBoolean(12))
+            }
+            ProgressInspection(operation, payload.at("/payload/progressPercent").intValue(),
+                payload.path("baseRevision").longValue(), operation.version == getString(7), observed)
+        }.singleOrNull()) { "SYNC_OPERATION_NOT_FOUND" }
     }
 
     fun observed(): List<RemoteProgress> = storage.read { database ->

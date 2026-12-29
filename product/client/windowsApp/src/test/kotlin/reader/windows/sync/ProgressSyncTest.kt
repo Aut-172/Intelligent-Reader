@@ -21,6 +21,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ProgressSyncTest {
@@ -92,6 +93,40 @@ class ProgressSyncTest {
         assertFailsWith<IllegalArgumentException> { sync.push(queued.id) }
         assertEquals(1, remote.requests.size)
         assertTrue(library.position(document.id)?.stale == true)
+    }
+
+    @Test fun inspectsBlockedProgressLocallyWithoutChangingTheQueueOrReadingPosition() {
+        val library = LocalLibrary(database)
+        val source = root.resolve("doc.txt").apply { writeText("First\n\nSecond") }
+        val document = library.import(source)
+        assertTrue(library.processNext())
+        library.savePosition(document.id, document.version, 0)
+        val remote = Stub()
+        val scope = "gateway/session"
+        val sync = ProgressSync(database, scope, device, remote)
+        sync.pull()
+        val queued = sync.queue(document.id, 0)
+        assertNull(sync.inspect(queued.id).lastObserved)
+
+        remote.conflict = true
+        val blocked = sync.push(queued.id)
+        val observed = RemoteProgress(progressEntity(document.version), 1, document.version, 100, false)
+        remote.batch = ProgressBatch(Checkpoint(1, 1, "page-1"), listOf(observed))
+        sync.pull()
+        remote.validationFailure = IllegalStateException("must not call remote")
+        remote.onPull = { error("must not pull") }
+
+        assertEquals(ProgressInspection(blocked, 50, 0, true, observed), sync.inspect(queued.id))
+        val anotherScope = ProgressSync(database, "gateway/other-session", device, remote)
+        assertEquals("SYNC_OPERATION_NOT_FOUND", assertFailsWith<IllegalArgumentException> {
+            anotherScope.inspect(queued.id)
+        }.message)
+        assertEquals(blocked, sync.outbox().single())
+        assertEquals(0, library.position(document.id)?.ordinal)
+        source.writeText("Replacement version")
+        library.import(source, document.id)
+        assertFalse(sync.inspect(queued.id).currentLocalVersion)
+        assertEquals(1, remote.requests.size)
     }
 
     @Test fun checksServerSessionBeforeTransferAndKeepsPullCursorOnEpochChange() {

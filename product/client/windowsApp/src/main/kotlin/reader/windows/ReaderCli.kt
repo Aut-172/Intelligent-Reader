@@ -28,6 +28,7 @@ fun main(args: Array<String>) {
             |ask cancel <query-id>          cancel a submitted demo query
             |gui                          open the Windows desktop reader
             |sync pull|status            inspect remote progress without changing local reading positions
+            |sync inspect <operation-id> compare queued and last observed progress locally
             |sync rebase                 rebuild observed progress from a newer epoch after confirmation
             |sync queue <document-id> <expected-remote-revision> | sync push|discard <operation-id>
             |""".trimMargin())
