@@ -17,7 +17,8 @@ data class Position(val version: String, val ordinal: Int, val stale: Boolean)
 class LocalLibrary(database: Path, private val clock: Clock = Clock.systemUTC()) {
     private val storage = Storage(database.normalize())
 
-    fun import(source: Path, replaceDocument: String? = null): Document {
+    fun import(source: Path, replaceDocument: String? = null, expectedVersion: String? = null): Document {
+        require(expectedVersion == null || replaceDocument != null) { "DOCUMENT_NOT_FOUND" }
         val title = source.fileName.toString()
         val format = when (title.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
             "txt" -> Format.TEXT
@@ -34,7 +35,10 @@ class LocalLibrary(database: Path, private val clock: Clock = Clock.systemUTC())
             val id = replaceDocument ?: known ?: UUID.randomUUID().toString()
             require(known == null || known == id) { "VERSION_ALREADY_LINKED" }
             if (replaceDocument != null) {
-                require(db.execute("UPDATE document SET current_hash = ? WHERE id = ?", hash, id) == 1) { "DOCUMENT_NOT_FOUND" }
+                require(db.execute("UPDATE document SET current_hash = ? WHERE id = ? AND current_hash = COALESCE(?,current_hash)",
+                    hash, id, expectedVersion) == 1) {
+                    if (expectedVersion == null) "DOCUMENT_NOT_FOUND" else "DOCUMENT_VERSION_CHANGED_REFRESH"
+                }
             } else if (known == null) {
                 db.execute("INSERT INTO document(id,title,current_hash) VALUES(?,?,?)", id, title, hash)
             }

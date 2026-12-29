@@ -57,17 +57,7 @@ private class DesktopReader {
             buttons += control
             panel.add(control)
         }
-        button("Import") {
-            val picker = JFileChooser()
-            if (picker.showOpenDialog(window) == JFileChooser.APPROVE_OPTION) {
-                val path = picker.selectedFile.toPath()
-                load { library ->
-                    library.import(path)
-                    while (library.processNext()) Unit
-                    library.documents()
-                }.then(::showDocuments)
-            }
-        }
+        button("Import") { chooseImport() }
         button("Refresh") { refresh() }
         button("Read document") { selected()?.let(::read) }
         navigation.add(query)
@@ -109,6 +99,7 @@ private class DesktopReader {
             val text = JOptionPane.showInputDialog(window, "Reading note:") ?: return@addNote
             load { library -> library.saveNote(document.id, document.version, ordinal, text) }.then { read(document) }
         }
+        button("Replace version", actions) { selected()?.let(::chooseImport) }
         button("Export notes", actions) exportNotes@{
             val document = selected() ?: return@exportNotes
             val picker = JFileChooser().apply {
@@ -143,6 +134,21 @@ private class DesktopReader {
     }
 
     private fun selected() = documents.getOrNull(list.selectedIndex)
+
+    private fun chooseImport(replace: Document? = null) {
+        val picker = JFileChooser().apply { if (replace != null) dialogTitle = "Replace version of ${replace.title}" }
+        if (picker.showOpenDialog(window) != JFileChooser.APPROVE_OPTION) return
+        if (replace != null && JOptionPane.showConfirmDialog(window,
+                "Use ${picker.selectedFile.name} as the current version of ${replace.title}?\n" +
+                    "Notes and reading positions stay linked to their original version.",
+                "Replace document version", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return
+        val path = picker.selectedFile.toPath()
+        load { library ->
+            library.import(path, replace?.id, replace?.version)
+            while (library.processNext()) Unit
+            library.documents()
+        }.then(::showDocuments)
+    }
 
     private fun showSearchResults(hits: List<SearchHit>) {
         if (hits.isEmpty()) {

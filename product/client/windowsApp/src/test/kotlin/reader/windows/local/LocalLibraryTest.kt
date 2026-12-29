@@ -44,6 +44,11 @@ class LocalLibraryTest {
         assertFailsWith<IllegalArgumentException> { library.savePosition(first.id, first.version, 0) }
         assertTrue(library.processNext())
         assertEquals(second.version, library.search("new version").single().version)
+        file.writeText("A stale replacement request")
+        assertEquals("DOCUMENT_VERSION_CHANGED_REFRESH", assertFailsWith<IllegalArgumentException> {
+            library.import(file, first.id, first.version)
+        }.message)
+        assertEquals(second.version, library.documents().single().version)
     }
 
     @Test fun searchesSupplementaryUnicodeLetters() {
