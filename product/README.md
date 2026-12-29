@@ -26,6 +26,8 @@ gradle -p product/client :windowsApp:run --args='gui'
 
 分发包入口为 `product/client/windowsApp/build/install/windowsApp/bin/windowsApp.bat`；运行 `help` 查看 CLI。默认库为 `%LOCALAPPDATA%/IntelligentReader/reader.db`，可用 `READER_LOCAL_DB` 指向独立测试库。CLI `import` 后执行 `process`；也可在界面中导入或刷新时处理待执行任务。GUI 入门支持导入、阅读、检索和笔记，版本更换、位置、导出及演示问答使用 CLI。
 
+Windows 演示问答的 SSE 等待超出 3 秒会关闭本地流并以最终结果轮询降级；调用线程被中断时也关闭流，但不继续轮询（PV-W04）。本地中断不代表服务端任务已取消，不影响独立的本地检索。
+
 可选 OCR：在当前终端配置 `READER_OCR_TESSERACT` 为可信本地 `tesseract.exe` 的绝对路径，`READER_OCR_TESSDATA` 为本地模型目录绝对路径，`READER_OCR_LANG` 为已安装的语言，例如 `eng` 或 `chi_sim+eng`。不自动搜索、安装或联网调用引擎。只处理无原生文本的 PDF 页面，OCR 结果进入本地索引；应用尝试清理临时图像和文本。OCR 受页数、像素和子进程执行时间限制，未成功的页面仍标 `OCR_REQUIRED`。无已索引块的失败文档或待 OCR 文档可以 `retry <document-id>` 再 `process`；有既有文本块的版本不重排锚点。首次验证请使用新建的本地测试库和合成扫描 PDF。
 
 ## 服务端联调

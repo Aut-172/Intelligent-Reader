@@ -6,12 +6,18 @@ import com.sun.net.httpserver.HttpServer
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 import reader.windows.local.LocalLibrary
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.URI
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -72,9 +78,97 @@ class DemoRagTest {
         }
     }
 
-    private fun HttpExchange.respond(status: Int, body: String) {
-        val bytes = body.encodeToByteArray()
-        sendResponseHeaders(status, if (bytes.isEmpty()) -1 else bytes.size.toLong())
-        responseBody.use { it.write(bytes) }
+    @Test fun fallsBackToPollingWhenTheEventStreamStaysOpen() {
+        SlowStream().use { stub ->
+            assertEquals("Demo", stub.answer().path("answer").textValue())
+            assertEquals(1, stub.polls.get())
+            assertTrue(stub.disconnected.await(2, TimeUnit.SECONDS))
+        }
     }
+
+    @Test fun interruptingTheAnswerClosesTheEventStreamWithoutPolling() {
+        SlowStream().use { stub ->
+            val outcome = CompletableFuture<Pair<Throwable?, Boolean>>()
+            val caller = Thread.ofVirtual().start {
+                val failure = runCatching { stub.answer() }.exceptionOrNull()
+                outcome.complete(failure to Thread.currentThread().isInterrupted)
+            }
+            try {
+                assertTrue(stub.streaming.await(5, TimeUnit.SECONDS))
+                caller.interrupt()
+                val (failure, interrupted) = outcome.get(2, TimeUnit.SECONDS)
+                assertIs<InterruptedException>(failure)
+                assertTrue(stub.disconnected.await(2, TimeUnit.SECONDS))
+                assertTrue(interrupted)
+                assertEquals(0, stub.polls.get())
+            } finally {
+                caller.interrupt()
+                caller.join(5_000)
+            }
+        }
+    }
+
+    private class SlowStream : AutoCloseable {
+        private val endpoint = "/api/v1/ai/queries"
+        private val queryId = "dfae49ea-790b-4afc-bc0c-30ce3b049af2"
+        val streaming = CountDownLatch(1)
+        val disconnected = CountDownLatch(1)
+        val polls = AtomicInteger()
+        private val workers = Executors.newVirtualThreadPerTaskExecutor()
+        private val stub = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+
+        init {
+            stub.executor = workers
+            stub.createContext(endpoint) { exchange ->
+                exchange.use {
+                    when (exchange.requestURI.path) {
+                        endpoint -> {
+                            exchange.requestBody.readAllBytes()
+                            exchange.respond(202, """{"queryId":"$queryId"}""")
+                        }
+                        "$endpoint/$queryId/events" -> stream(exchange)
+                        "$endpoint/$queryId" -> {
+                            polls.incrementAndGet()
+                            exchange.respond(200, """{"queryId":"$queryId","status":"completed",
+                                "answerSchema":{"answer":"Demo"}}""")
+                        }
+                        else -> exchange.respond(404, "")
+                    }
+                }
+            }
+            stub.start()
+        }
+
+        fun answer() = Gateway(URI.create("http://127.0.0.1:${stub.address.port}"), "x".repeat(43))
+            .answer("Synthetic question", Evidence("local", "test-version", 0, 0, "Synthetic evidence"))
+
+        private fun stream(exchange: HttpExchange) {
+            exchange.responseHeaders.set("Content-Type", "text/event-stream")
+            exchange.sendResponseHeaders(200, 0)
+            val heartbeat = ": processing\n\n".encodeToByteArray()
+            try {
+                repeat(400) {
+                    exchange.responseBody.write(heartbeat)
+                    exchange.responseBody.flush()
+                    streaming.countDown()
+                    Thread.sleep(25)
+                }
+            } catch (_: IOException) {
+                disconnected.countDown()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+
+        override fun close() {
+            stub.stop(0)
+            workers.shutdownNow()
+        }
+    }
+}
+
+private fun HttpExchange.respond(status: Int, body: String) {
+    val bytes = body.encodeToByteArray()
+    sendResponseHeaders(status, if (bytes.isEmpty()) -1 else bytes.size.toLong())
+    responseBody.use { it.write(bytes) }
 }

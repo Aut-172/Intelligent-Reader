@@ -10,7 +10,9 @@ import java.net.http.HttpResponse
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 internal data class Evidence(
     val documentId: String, val version: String, val ordinal: Int, val start: Int, val text: String,
@@ -93,10 +95,13 @@ internal class Gateway(server: URI, private val token: String) {
         val stream = client.sendAsync(request(URI.create("$result/events"), "text/event-stream").GET().build(), HttpResponse.BodyHandlers.discarding())
         try {
             stream.get(3, TimeUnit.SECONDS)
-        } catch (_: java.util.concurrent.TimeoutException) {
-            stream.cancel(true)
-        } catch (_: java.util.concurrent.ExecutionException) {
-            stream.cancel(true)
+        } catch (_: TimeoutException) {
+        } catch (_: ExecutionException) {
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw interrupted
+        } finally {
+            if (!stream.isDone) stream.cancel(true)
         }
         repeat(12) { attempt ->
             val response = client.send(request(result, "application/json").GET().build(), HttpResponse.BodyHandlers.ofString())
