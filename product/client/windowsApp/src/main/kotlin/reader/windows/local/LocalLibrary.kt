@@ -121,7 +121,7 @@ class LocalLibrary(database: Path, private val clock: Clock = Clock.systemUTC())
     fun search(query: String, documentId: String? = null, limit: Int = 30): List<SearchHit> {
         require(query.length <= 256 && limit in 1..100) { "INVALID_SEARCH" }
         val phrase = tokenize(query)
-        if (!phrase.any(Char::isLetterOrDigit)) return emptyList()
+        if (!phrase.codePoints().anyMatch { Character.isLetterOrDigit(it) }) return emptyList()
         return storage.read { db ->
             db.rows("""SELECT d.id,d.current_hash,b.ordinal,b.page,b.heading,b.body FROM fulltext
                 JOIN content_block b ON b.id=fulltext.rowid JOIN document d ON d.current_hash=b.version_hash

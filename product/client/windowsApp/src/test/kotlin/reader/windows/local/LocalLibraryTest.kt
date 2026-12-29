@@ -45,6 +45,16 @@ class LocalLibraryTest {
         assertEquals(second.version, library.search("new version").single().version)
     }
 
+    @Test fun searchesSupplementaryUnicodeLetters() {
+        val letter = "\uD801\uDC00"
+        val file = root.resolve("supplementary.txt").apply { writeText("Reader $letter text") }
+        val library = LocalLibrary(database)
+        val document = library.import(file)
+        assertTrue(library.processNext())
+
+        assertEquals("Reader $letter text", library.search(letter, document.id).single().block.text)
+    }
+
     @Test fun resumesExpiredClaimAndDoesNotRetryMalformedText() {
         val now = Instant.parse("2026-10-01T00:00:00Z")
         val library = LocalLibrary(database, Clock.fixed(now, ZoneOffset.UTC))
