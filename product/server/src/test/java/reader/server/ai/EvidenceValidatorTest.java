@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -31,6 +32,14 @@ class EvidenceValidatorTest {
     @Test
     void acceptsBoundedExplicitDemoConsent() throws Exception {
         assertEquals("req-1", validator.validate(request()).clientRequestId());
+    }
+
+    @Test
+    void rejectsReplacingTheDemoConsentProviderWithACloudProvider() throws Exception {
+        JsonNode query = request();
+        ((ObjectNode) query.path("evidencePackage").path("consentProof")).put("provider", "openai");
+        var failure = assertThrows(ResponseStatusException.class, () -> validator.validate(query));
+        assertEquals("CONSENT_REQUIRED", failure.getReason());
     }
 
     @Test
