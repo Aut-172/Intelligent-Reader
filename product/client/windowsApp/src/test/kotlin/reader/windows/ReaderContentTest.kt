@@ -69,4 +69,24 @@ class ReaderContentTest {
         assertNull(rendered.excerptRange(evidence.copy(start = 0, text = "Page 2")))
         assertNull(rendered.excerptRange(evidence.copy(start = 7, text = "different")))
     }
+
+    @Test fun searchPreviewCentersAHitAndCanSelectItWithinTheCurrentBody() {
+        val paragraph = "背景。".repeat(60) + "智能阅读器识别中文。"
+        val rendered = renderReaderContent(document, listOf(Block(8, null, "Heading only", paragraph)), emptyList(), null)
+        val range = requireNotNull(rendered.searchRange(8, "阅读"))
+        assertEquals("阅读", rendered.text.substring(range))
+        assertTrue(searchPreview(paragraph, "阅读").startsWith("…"))
+        assertTrue("阅读" in searchPreview(paragraph, "阅读"))
+        assertNull(rendered.searchRange(8, "Heading only"))
+        assertNull(rendered.searchRange(9, "阅读"))
+    }
+
+    @Test fun searchSelectionAvoidsPartialWordsAndFallsBackForNormalizedHits() {
+        assertEquals(8..11, literalSearchMatch("Reading READ notes", "read"))
+        assertNull(literalSearchMatch("Reading", "read"))
+        assertNull(literalSearchMatch("café", "cafe"))
+        assertNull(literalSearchMatch("reader\nnotes", "reader notes"))
+        assertEquals("reader notes", searchPreview("reader\nnotes", "reader notes"))
+        assertEquals("a".repeat(84) + "…", searchPreview("a".repeat(84) + "😀!", "missing"))
+    }
 }

@@ -68,7 +68,7 @@ private class DesktopReader {
             val phrase = query.text
             val scope = if (searchAll.isSelected) null else selected()?.id
             load { library -> library.search(phrase, scope) }.then { hits ->
-                showSearchResults(hits)
+                showSearchResults(hits, phrase)
             }
         }
         savePositionButton = JButton("Save position").also { control ->
@@ -246,13 +246,14 @@ private class DesktopReader {
         }.then(::showDocuments)
     }
 
-    private fun showSearchResults(hits: List<SearchHit>) {
+    private fun showSearchResults(hits: List<SearchHit>, phrase: String) {
         if (hits.isEmpty()) {
             status.text = "No matching text."
             return
         }
         val choices = hits.map { hit ->
-            SearchChoice(hit, documents.firstOrNull { it.id == hit.documentId }?.title ?: "Unlisted document")
+            SearchChoice(hit, documents.firstOrNull { it.id == hit.documentId }?.title ?: "Unlisted document",
+                searchPreview(hit.block.text, phrase))
         }.toTypedArray()
         val choice = JOptionPane.showInputDialog(window, "Select a result to open its source block:", "Search results",
             JOptionPane.PLAIN_MESSAGE, null, choices, choices.first()) as? SearchChoice ?: return
@@ -269,10 +270,10 @@ private class DesktopReader {
         } finally {
             selectingSearchHit = false
         }
-        read(documents[index], hit.block.ordinal)
+        read(documents[index], hit.block.ordinal, searchPhrase = phrase)
     }
 
-    private fun read(document: Document, targetOrdinal: Int? = null, evidence: Evidence? = null) {
+    private fun read(document: Document, targetOrdinal: Int? = null, evidence: Evidence? = null, searchPhrase: String? = null) {
         clearReader("Loading document…")
         val request = readerRequest
         load { library ->
@@ -291,20 +292,22 @@ private class DesktopReader {
             require(evidence == null || excerpt != null) {
                 "CITATION_CHANGED_REFRESH"
             }
-            rendered to excerpt
-        }.then { (rendered, excerpt) ->
+            val match = if (targetOrdinal != null && searchPhrase != null) rendered.searchRange(targetOrdinal, searchPhrase) else null
+            rendered to (excerpt ?: match)
+        }.then { (rendered, selection) ->
             if (readerRequest == request && selected() == document) {
                 displayedDocument = document
                 displayedContent = rendered
                 content.text = rendered.text
                 val targetOffset = targetOrdinal?.let(rendered::offsetAt)
                 content.caretPosition = targetOffset ?: 0
-                excerpt?.let { range ->
+                selection?.let { range ->
                     content.select(range.first, range.last + 1)
                     content.requestFocusInWindow()
                 }
                 status.text = when {
-                    excerpt != null -> "Opened verified excerpt in block $targetOrdinal."
+                    selection != null && evidence != null -> "Opened verified excerpt in block $targetOrdinal."
+                    selection != null -> "Opened search match in block $targetOrdinal."
                     targetOffset != null -> "Opened block $targetOrdinal."
                     targetOrdinal != null -> "Result block is no longer available."
                     rendered.position?.let { it.stale || it.version != document.version } == true ->
@@ -377,6 +380,12 @@ internal data class ReaderContent(val text: String, val anchors: List<BlockAncho
 
     fun offsetAt(ordinal: Int): Int? = anchors.firstOrNull { it.ordinal == ordinal }?.start
 
+    fun searchRange(ordinal: Int, phrase: String): IntRange? {
+        val anchor = anchors.firstOrNull { it.ordinal == ordinal } ?: return null
+        val body = text.substring(anchor.bodyStart, anchor.end - 1)
+        return literalSearchMatch(body, phrase)?.let { (anchor.bodyStart + it.first)..(anchor.bodyStart + it.last) }
+    }
+
     fun excerptRange(evidence: Evidence): IntRange? {
         val anchor = anchors.firstOrNull { it.ordinal == evidence.ordinal } ?: return null
         val bodyLength = anchor.end - anchor.bodyStart - 1
@@ -390,11 +399,8 @@ internal data class ReaderContent(val text: String, val anchors: List<BlockAncho
         ?.let { saved -> offsetAt(saved.ordinal) }
 }
 
-private data class SearchChoice(val hit: SearchHit, val title: String) {
-    override fun toString(): String {
-        val snippet = hit.block.text.take(85).replace(Regex("\\s+"), " ").trim()
-        return "${title.take(50)} · [${hit.block.ordinal}] $snippet"
-    }
+private data class SearchChoice(val hit: SearchHit, val title: String, val snippet: String) {
+    override fun toString(): String = "${title.take(50)} · [${hit.block.ordinal}] $snippet"
 }
 
 private data class NoteChoice(val note: Note) {
