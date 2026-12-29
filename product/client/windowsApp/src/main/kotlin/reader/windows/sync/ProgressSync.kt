@@ -39,9 +39,9 @@ internal class ProgressSync(database: Path, private val scope: String, private v
         }.singleOrNull() ?: throw IllegalArgumentException("CURRENT_READING_POSITION_REQUIRED")
         val (version, ordinal, total) = reading
         val entity = progressEntity(version)
-        val known = database.rows("SELECT revision FROM remote_progress WHERE scope=? AND entity_id=?", scope, entity) {
-            getLong(1)
-        }.singleOrNull() ?: 0L
+        val observed = observedRevision(database, entity)
+        require(observed?.deleted != true) { REMOTE_PROGRESS_DELETED }
+        val known = observed?.revision ?: 0L
         require(expectedEntityRevision == known) { "SYNC_REMOTE_REVISION_CHANGED" }
         require(database.rows("SELECT id FROM progress_outbox WHERE scope=? AND entity_id=? AND status IN ('QUEUED','BLOCKED')",
             scope, entity) { getString(1) }.isEmpty()) { "SYNC_OPERATION_ALREADY_ACTIVE" }
@@ -77,9 +77,12 @@ internal class ProgressSync(database: Path, private val scope: String, private v
     }
 
     fun push(id: String): OutboxSummary {
-        val pending = storage.read { database ->
+        val pending = storage.write { database ->
             val item = find(database, id)
-            if (item.status != "QUEUED") return@read item
+            if (item.status != "QUEUED") return@write item
+            if (observedRevision(database, item.entity)?.deleted == true) {
+                return@write block(database, id, REMOTE_PROGRESS_DELETED)
+            }
             val latest = database.rows("SELECT current_hash FROM document WHERE id=?", item.document) { getString(1) }.singleOrNull()
             require(item.version == latest) { "SYNC_LOCAL_VERSION_CHANGED" }
             item
@@ -91,9 +94,7 @@ internal class ProgressSync(database: Path, private val scope: String, private v
         } catch (rejected: SyncRejected) {
             if (!rejected.conflict) throw rejected
             return storage.write { database ->
-                database.execute("""UPDATE progress_outbox SET status='BLOCKED',error_code=?
-                    WHERE id=? AND scope=? AND status='QUEUED'""", rejected.code, id, scope)
-                summary(find(database, id))
+                summary(block(database, id, rejected.code))
             }
         }
         val percent = mapper.readTree(pending.body).at("/operations/0/payload/progressPercent").intValue()
@@ -127,6 +128,16 @@ internal class ProgressSync(database: Path, private val scope: String, private v
     private fun find(database: Connection, id: String) = requireNotNull(database.rows("$SELECT_OUTBOX WHERE scope=? AND id=?", scope, id,
         map = ::item).singleOrNull()) { "SYNC_OPERATION_NOT_FOUND" }
 
+    private fun observedRevision(database: Connection, entity: String) = database.rows(
+        "SELECT revision,deleted FROM remote_progress WHERE scope=? AND entity_id=?", scope, entity
+    ) { ObservedRevision(getLong(1), getBoolean(2)) }.singleOrNull()
+
+    private fun block(database: Connection, id: String, code: String): OutboxItem {
+        database.execute("""UPDATE progress_outbox SET status='BLOCKED',error_code=?
+            WHERE id=? AND scope=? AND status='QUEUED'""", code, id, scope)
+        return find(database, id)
+    }
+
     private fun saveRemote(database: Connection, progress: RemoteProgress) {
         database.execute("""INSERT INTO remote_progress(scope,entity_id,revision,version_hash,percent,deleted) VALUES(?,?,?,?,?,?)
             ON CONFLICT(scope,entity_id) DO UPDATE SET revision=excluded.revision,
@@ -135,7 +146,10 @@ internal class ProgressSync(database: Path, private val scope: String, private v
             progress.percent, progress.deleted)
     }
 
+    private data class ObservedRevision(val revision: Long, val deleted: Boolean)
+
     private companion object {
+        const val REMOTE_PROGRESS_DELETED = "SYNC_REMOTE_PROGRESS_DELETED"
         const val SELECT_OUTBOX = "SELECT id,document_id,version_hash,entity_id,status,body,error_code,confirmed_revision FROM progress_outbox"
         fun item(row: java.sql.ResultSet) = OutboxItem(row.getString(1), row.getString(2), row.getString(3), row.getString(4),
             row.getString(5), row.getString(6), row.getString(7), (row.getObject(8) as? Number)?.toLong())

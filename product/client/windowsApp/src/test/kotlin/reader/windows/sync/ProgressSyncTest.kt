@@ -127,6 +127,35 @@ class ProgressSyncTest {
         }
     }
 
+    @Test fun preservesLocalReadingStateAndDoesNotRecreateObservedRemoteDeletion() {
+        val library = LocalLibrary(database)
+        val document = library.import(root.resolve("doc.txt").apply { writeText("First\n\nSecond") })
+        assertTrue(library.processNext())
+        library.savePosition(document.id, document.version, 0)
+        library.saveNote(document.id, document.version, 0, "Local note")
+        val entity = progressEntity(document.version)
+        val remote = Stub()
+        remote.batch = ProgressBatch(Checkpoint(1, 1, "first"),
+            listOf(RemoteProgress(entity, 1, document.version, 100, false)))
+        val sync = ProgressSync(database, "gateway/session", device, remote)
+        sync.pull()
+        val queued = sync.queue(document.id, 1)
+
+        remote.batch = ProgressBatch(Checkpoint(1, 2, "deleted"),
+            listOf(RemoteProgress(entity, 2, null, null, true)))
+        sync.pull()
+        val restarted = ProgressSync(database, "gateway/session", device, remote)
+        assertEquals(RemoteProgress(entity, 2, document.version, null, true), restarted.observed().single())
+        assertEquals("SYNC_REMOTE_PROGRESS_DELETED", restarted.push(queued.id).error)
+        assertEquals("BLOCKED", restarted.outbox().single().status)
+        assertEquals("DISCARDED", restarted.discard(queued.id).status)
+        val rejected = assertFailsWith<IllegalArgumentException> { restarted.queue(document.id, 2) }
+        assertEquals("SYNC_REMOTE_PROGRESS_DELETED", rejected.message)
+        assertTrue(remote.requests.isEmpty())
+        assertEquals(0, library.position(document.id)?.ordinal)
+        assertEquals("Local note", library.notes(document.id).single().text)
+    }
+
     private class Stub : ProgressRemote {
         var batch = ProgressBatch(Checkpoint(1, 0, "first"), emptyList())
         var loseResponse = false

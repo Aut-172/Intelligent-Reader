@@ -63,7 +63,7 @@ V4 默认关闭。100 次 / USD 2 的累计硬上限按每次最大 token 用量
 
 1. 用 `position` 保存当前版本的读到块序号；计算的是可索引文本块比例，不是 PDF 页比例。先运行 `sync pull`，再用 `sync status` 查看远端同一版本的修订；未发现远端进度时使用修订 `0`。
 2. `sync queue <document-id> <expected-remote-revision>` 保存不变的操作 ID 和待发载荷。`sync push <operation-id>` 输入 `YES` 才发出；响应中断可用同一 ID 重试。出站业务载荷只含版本哈希与阅读百分比，不含原文、路径或笔记。
-3. `sync status` 查看 `QUEUED`/`ACKED`/`BLOCKED` 和远端快照。出现修订冲突或重基要求时不会自动改写本机进度；先核对远端，再决定是否用 `sync discard <operation-id>` 放弃本地待发项。丢弃不能撤回服务端已接受的操作。自动重基、笔记同步、Android 同步和系统凭据存储尚未接入。
+3. `sync status` 查看 `QUEUED`/`ACKED`/`BLOCKED` 和远端快照。已拉取的远端删除标记会拒绝同一进度的新排队，已有待发操作在尝试发送时转为 `BLOCKED`（`SYNC_REMOTE_PROGRESS_DELETED`），不发请求、不删除本机阅读位置或笔记。出现修订冲突或重基要求时也不会自动改写本机进度；用 `sync discard <operation-id>` 可放弃本地待发项，但不能撤回服务端已接受的操作。自动重基、笔记同步、Android 同步和系统凭据存储尚未接入。
 
 ## Android 验证
 
