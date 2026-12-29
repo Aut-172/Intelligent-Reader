@@ -15,6 +15,7 @@ import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -235,7 +236,9 @@ class ProgressSyncTest {
                     "/api/v1/sync/pull" -> {
                         pullQueries += exchange.requestURI.rawQuery
                         if (pullQueries.size == 1) {
-                            """{"syncEpoch":1,"serverRevision":1,"nextCursor":"pull-1","changes":[]}"""
+                            """{"syncEpoch":1,"serverRevision":1,"nextCursor":"pull-1","changes":[
+                                {"revision":1,"entityType":"SHORT_NOTE","entityId":"$otherNote","deleted":false,
+                                 "payload":{"documentVersionHash":"${document.version}","text":"Initial synthetic note"}}]}"""
                         } else {
                             """{"syncEpoch":1,"serverRevision":3,"nextCursor":"pull-3","changes":[
                                 {"revision":2,"entityType":"SHORT_NOTE","entityId":"$otherNote","deleted":false,
@@ -272,6 +275,47 @@ class ProgressSyncTest {
             assertEquals(listOf(2L, 3L), restarted.pull().revisions)
             assertEquals(listOf("limit=100", "limit=100&cursor=pull-1"), pullQueries.toList())
             assertEquals(50, restarted.observed().single().percent)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test fun rejectsMalformedPullPagesWithoutAdvancingTheCheckpoint() {
+        val session = UUID.randomUUID()
+        val requests = ConcurrentLinkedQueue<String>()
+        val page = AtomicReference<List<Long>>(listOf(1))
+        val nextCursor = AtomicReference("pull-1")
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/v1/") { exchange ->
+            exchange.use {
+                val body = if (exchange.requestURI.path == "/api/v1/session/current") {
+                    """{"sessionId":"$session","deviceId":"$device"}"""
+                } else {
+                    requests += exchange.requestURI.rawQuery
+                    val changes = page.get().joinToString(",") { revision ->
+                        """{"revision":$revision,"entityType":"SHORT_NOTE","entityId":"${UUID.randomUUID()}","deleted":true,"payload":{}}"""
+                    }
+                    """{"syncEpoch":1,"serverRevision":4,"nextCursor":"${nextCursor.get()}","changes":[$changes]}"""
+                }.encodeToByteArray()
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+        }
+        server.start()
+        try {
+            val remote = ProgressHttp(URI("http://127.0.0.1:${server.address.port}"), "t".repeat(43), session, device)
+            val sync = ProgressSync(database, remote.scope, device, remote)
+            assertEquals(listOf(1L), sync.pull().revisions)
+            nextCursor.set("never-publish")
+            for (invalid in listOf(listOf(2L, 4L), listOf(3L, 2L), listOf(2L, 2L), listOf(4L, 5L))) {
+                page.set(invalid)
+                assertEquals("SYNC_INVALID_RESPONSE", assertFailsWith<IllegalStateException> { sync.pull() }.message)
+            }
+            page.set(listOf(2, 3, 4))
+            nextCursor.set("pull-4")
+            assertEquals(listOf(2L, 3L, 4L), sync.pull().revisions)
+            assertEquals(listOf("limit=100") + List(5) { "limit=100&cursor=pull-1" }, requests.toList())
+            assertTrue(sync.observed().isEmpty())
         } finally {
             server.stop(0)
         }

@@ -49,8 +49,16 @@ internal class ProgressHttp(origin: URI, private val token: String, private val 
             response.path("nextCursor").textValue()?.takeIf { it.length in 1..2048 } ?: error("SYNC_INVALID_RESPONSE"))
         val changes = response.path("changes")
         check(changes.isArray && changes.size() <= 100) { "SYNC_INVALID_RESPONSE" }
+        val revisions = changes.map { it.number("revision", 1) }
+        check(revisions.all { it <= checkpoint.revision } &&
+            revisions.zipWithNext().all { (previous, current) -> current - 1 == previous }) { "SYNC_INVALID_RESPONSE" }
+        if (cursor == null) {
+            check(if (checkpoint.revision == 0L) revisions.isEmpty() else revisions.firstOrNull() == 1L) {
+                "SYNC_INVALID_RESPONSE"
+            }
+        }
         val progress = changes.filter { it.path("entityType").asText() == "READING_PROGRESS" }.map { it.toProgress(checkpoint.revision) }
-        return ProgressBatch(checkpoint, progress, changes.map { it.number("revision", 1) })
+        return ProgressBatch(checkpoint, progress, revisions)
     }
 
     override fun push(id: String, body: String): Long {
