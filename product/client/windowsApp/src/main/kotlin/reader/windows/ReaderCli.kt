@@ -97,15 +97,7 @@ private fun runCommand(args: Array<String>) {
             length(3)
             val notes = library.notes(arg(1))
             require(notes.isNotEmpty()) { "NO_NOTES" }
-            val body = buildString {
-                appendLine("# Reading notes")
-                for (note in notes) {
-                    appendLine()
-                    appendLine("## Block ${note.ordinal} — ${note.version}${if (note.stale) " (stale)" else ""}")
-                    note.text.lineSequence().forEach { appendLine("> $it") }
-                }
-            }
-            Files.writeString(Path.of(arg(2)), body, CREATE_NEW, WRITE)
+            Files.writeString(Path.of(arg(2)), formatNotesMarkdown(notes), CREATE_NEW, WRITE)
         }
         "ask" -> {
             length(4)

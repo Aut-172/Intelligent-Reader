@@ -66,6 +66,19 @@ private class DesktopReader {
             val text = JOptionPane.showInputDialog(window, "Reading note:") ?: return@addNote
             load { library -> library.saveNote(document.id, document.version, ordinal, text) }.then { read(document) }
         }
+        button("Export notes") exportNotes@{
+            val document = selected() ?: return@exportNotes
+            val picker = JFileChooser().apply {
+                dialogTitle = "Export notes for ${document.title}"
+                selectedFile = java.io.File("reading-notes.md")
+            }
+            if (picker.showSaveDialog(window) == JFileChooser.APPROVE_OPTION) {
+                val destination = picker.selectedFile.toPath()
+                load { library -> exportNotes(library.notes(document.id), destination) }.then {
+                    status.text = "Exported notes to $destination"
+                }
+            }
+        }
         list.addListSelectionListener { event -> if (!event.valueIsAdjusting && !loading) selected()?.let(::read) }
         window.defaultCloseOperation = JFrame.DISPOSE_ON_CLOSE
         window.contentPane.add(bar, BorderLayout.NORTH)
