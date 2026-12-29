@@ -49,7 +49,8 @@ public class SyncService {
                 (rs, row) -> new Stored(rs.getString(1), rs.getString(2)), account, requestKey);
         if (!priorBatch.isEmpty()) {
             if (!priorBatch.getFirst().fingerprint().equals(fingerprint)) throw new SyncFailure("IDEMPOTENCY_KEY_REUSED", HttpStatus.CONFLICT);
-            return parse(priorBatch.getFirst().result(), SyncContract.PushResult.class);
+            var acknowledged = parse(priorBatch.getFirst().result(), SyncContract.PushResult.class);
+            return pushResult(acknowledged.operationResults(), acknowledged.confirmedRevision(), account, session, accountState.epoch());
         }
         if (request.baseRevision() > accountState.revision()) throw new SyncFailure("REVISION_CONFLICT", HttpStatus.CONFLICT);
         long revision = accountState.revision();
@@ -93,10 +94,15 @@ public class SyncService {
                     account, operation.operationId(), operationHash, json(result));
         }
         jdbc.update("UPDATE identity_sync.account SET revision=? WHERE id=?", revision, account);
-        var response = new SyncContract.PushResult(results, revision, cursors.encode(account, session, accountState.epoch(), 0));
+        var response = pushResult(results, revision, account, session, accountState.epoch());
         jdbc.update("INSERT INTO identity_sync.push_request_result VALUES (?, ?, ?, ?::jsonb)",
                 account, requestKey, fingerprint, json(response));
         return response;
+    }
+
+    private SyncContract.PushResult pushResult(List<SyncContract.OperationResult> results, long revision,
+            UUID account, UUID session, long epoch) {
+        return new SyncContract.PushResult(results, revision, cursors.encode(account, session, epoch, 0));
     }
 
     @Transactional(readOnly = true)

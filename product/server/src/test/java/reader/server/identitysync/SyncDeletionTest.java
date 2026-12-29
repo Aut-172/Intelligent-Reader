@@ -80,6 +80,32 @@ class SyncDeletionTest {
     }
 
     @Test
+    void replayInANewSessionKeepsAcknowledgementAndIssuesAUsableCursor() {
+        UUID account = newAccount(jdbc);
+        UUID entity = UUID.randomUUID();
+        var writer = peer();
+        var newSession = UUID.randomUUID();
+        var request = upsert(writer, entity, 0, 1);
+        var first = sync.push(account, writer.session(), writer.device(), "create-note", request);
+
+        var oldCursorFailure = assertThrows(SyncFailure.class,
+                () -> sync.pull(account, newSession, first.nextCursor(), 1));
+        assertThat(oldCursorFailure.code()).isEqualTo("CURSOR_ACCOUNT_MISMATCH");
+        assertThat(oldCursorFailure.status()).isEqualTo(HttpStatus.FORBIDDEN);
+
+        var replay = sync.push(account, newSession, writer.device(), "create-note", request);
+        assertThat(replay.operationResults()).isEqualTo(first.operationResults());
+        assertThat(replay.confirmedRevision()).isEqualTo(first.confirmedRevision());
+        assertThat(replay.nextCursor()).isNotEqualTo(first.nextCursor());
+        assertThat(sync.push(account, newSession, writer.device(), "create-note", request)).isEqualTo(replay);
+
+        var batch = sync.pull(account, newSession, replay.nextCursor(), 1);
+        assertThat(batch.serverRevision()).isEqualTo(1);
+        assertThat(batch.changes()).extracting(SyncContract.Change::entityId).containsExactly(entity);
+        assertThat(sync.pull(account, newSession, batch.nextCursor(), 1).changes()).isEmpty();
+    }
+
+    @Test
     void rollsBackDeletionWhenALaterOperationConflicts() {
         UUID account = newAccount(jdbc);
         UUID entity = UUID.randomUUID();
