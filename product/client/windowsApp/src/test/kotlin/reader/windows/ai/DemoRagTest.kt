@@ -13,10 +13,12 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -101,6 +103,7 @@ class DemoRagTest {
                 assertTrue(stub.disconnected.await(2, TimeUnit.SECONDS))
                 assertTrue(interrupted)
                 assertEquals(0, stub.polls.get())
+            assertEquals(0, stub.cancels.get())
             } finally {
                 caller.interrupt()
                 caller.join(5_000)
@@ -108,12 +111,55 @@ class DemoRagTest {
         }
     }
 
-    private class SlowStream : AutoCloseable {
+    @Test fun explicitlyCancelsAnAcceptedQueryWhileTheCallerWaits() {
+        SlowStream().use { stub ->
+            val accepted = CompletableFuture<String>()
+            val outcome = CompletableFuture<Throwable?>()
+            val caller = Thread.ofVirtual().start {
+                outcome.complete(runCatching { stub.answer { accepted.complete(it) } }.exceptionOrNull())
+            }
+            try {
+                val id = accepted.get(5, TimeUnit.SECONDS)
+                assertTrue(stub.streaming.await(5, TimeUnit.SECONDS))
+                assertEquals("cancelled", stub.gateway().cancel(id))
+                assertEquals("AI_QUERY_CANCELLED", outcome.get(5, TimeUnit.SECONDS)?.message)
+                assertEquals(1, stub.cancels.get())
+                assertEquals(1, stub.polls.get())
+            } finally {
+                caller.interrupt()
+                caller.join(5_000)
+            }
+        }
+    }
+
+    @Test fun reportsCompletedRatherThanClaimingCancellation() {
+        SlowStream(alreadyCompleted = true).use { stub ->
+            assertEquals("INVALID_AI_QUERY_ID", assertFailsWith<IllegalArgumentException> {
+                stub.gateway().cancel("1-1-1-1-1")
+            }.message)
+            assertEquals(0, stub.cancels.get())
+            assertEquals("completed", stub.gateway().cancel(stub.queryId))
+            assertEquals(1, stub.cancels.get())
+        }
+    }
+
+    @Test fun doesNotConfirmCancellationFromAMismatchedResponse() {
+        SlowStream(mismatch = true).use { stub ->
+            assertEquals("AI_CANCEL_MISMATCH", assertFailsWith<IllegalStateException> {
+                stub.gateway().cancel(stub.queryId)
+            }.message)
+            assertEquals(1, stub.cancels.get())
+        }
+    }
+
+    private class SlowStream(private val alreadyCompleted: Boolean = false, private val mismatch: Boolean = false) : AutoCloseable {
         private val endpoint = "/api/v1/ai/queries"
-        private val queryId = "dfae49ea-790b-4afc-bc0c-30ce3b049af2"
+        val queryId = "dfae49ea-790b-4afc-bc0c-30ce3b049af2"
         val streaming = CountDownLatch(1)
         val disconnected = CountDownLatch(1)
         val polls = AtomicInteger()
+        val cancels = AtomicInteger()
+        private val cancelled = AtomicBoolean()
         private val workers = Executors.newVirtualThreadPerTaskExecutor()
         private val stub = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
 
@@ -127,9 +173,11 @@ class DemoRagTest {
                             exchange.respond(202, """{"queryId":"$queryId"}""")
                         }
                         "$endpoint/$queryId/events" -> stream(exchange)
+                        "$endpoint/$queryId/cancel" -> cancel(exchange)
                         "$endpoint/$queryId" -> {
                             polls.incrementAndGet()
-                            exchange.respond(200, """{"queryId":"$queryId","status":"completed",
+                            if (cancelled.get()) exchange.respond(200, """{"queryId":"$queryId","status":"cancelled"}""")
+                            else exchange.respond(200, """{"queryId":"$queryId","status":"completed",
                                 "answerSchema":{"answer":"Demo"}}""")
                         }
                         else -> exchange.respond(404, "")
@@ -139,8 +187,26 @@ class DemoRagTest {
             stub.start()
         }
 
-        fun answer() = Gateway(URI.create("http://127.0.0.1:${stub.address.port}"), "x".repeat(43))
-            .answer("Synthetic question", Evidence("local", "test-version", 0, 0, "Synthetic evidence"))
+        fun gateway() = Gateway(URI.create("http://127.0.0.1:${stub.address.port}"), "x".repeat(43))
+
+        fun answer(onAccepted: (String) -> Unit = {}) = gateway()
+            .answer("Synthetic question", Evidence("local", "test-version", 0, 0, "Synthetic evidence"), onAccepted)
+
+        private fun cancel(exchange: HttpExchange) {
+            cancels.incrementAndGet()
+            val headers = exchange.requestHeaders
+            if (exchange.requestMethod != "POST" || headers.getFirst("Authorization") != "Bearer ${"x".repeat(43)}" ||
+                headers.getFirst("X-Contract-Version") != "1" ||
+                headers.getFirst("Idempotency-Key").isNullOrBlank() || exchange.requestBody.read() != -1) {
+                exchange.respond(400, "")
+                return
+            }
+            val status = if (alreadyCompleted) "completed" else "cancelled"
+            val resultId = if (mismatch) "00000000-0000-0000-0000-000000000000" else queryId
+            cancelled.set(!alreadyCompleted)
+            exchange.respond(200, """{"queryId":"$resultId","status":"$status","cancelRequested":${!alreadyCompleted},
+                "finalAlreadyAvailable":$alreadyCompleted}""")
+        }
 
         private fun stream(exchange: HttpExchange) {
             exchange.responseHeaders.set("Content-Type", "text/event-stream")
@@ -148,6 +214,7 @@ class DemoRagTest {
             val heartbeat = ": processing\n\n".encodeToByteArray()
             try {
                 repeat(400) {
+                    if (cancelled.get()) return
                     exchange.responseBody.write(heartbeat)
                     exchange.responseBody.flush()
                     streaming.countDown()

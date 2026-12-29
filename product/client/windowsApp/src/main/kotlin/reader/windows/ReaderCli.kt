@@ -25,6 +25,7 @@ fun main(args: Array<String>) {
             |position <document-id> [<version> <block>]
             |export <document-id> <new-file>  export notes as Markdown
             |ask <document-id> <search-phrase> <question>  preview and confirm demo AI evidence
+            |ask cancel <query-id>          cancel a submitted demo query
             |gui                          open the Windows desktop reader
             |sync pull|status            inspect remote progress without changing local reading positions
             |sync rebase                 rebuild observed progress from a newer epoch after confirmation
@@ -61,6 +62,10 @@ fun main(args: Array<String>) {
 }
 
 private fun runCommand(args: Array<String>) {
+    if (args.size == 3 && args[0] == "ask" && args[1] == "cancel") {
+        println("Demo query status: ${demoGateway().cancel(args[2])}")
+        return
+    }
     if (args[0] == "sync") {
         runSync(args, databasePath())
         return
@@ -104,10 +109,10 @@ private fun runCommand(args: Array<String>) {
         }
         "ask" -> {
             length(4)
-            require(System.getenv("READER_ALLOW_DEMO_AI") == "true") { "DEMO_AI_DISABLED" }
-            val gateway = Gateway(URI.create(System.getenv("READER_GATEWAY_URL") ?: "http://127.0.0.1:8080"),
-                requireNotNull(System.getenv("READER_ACCESS_TOKEN")) { "ACCESS_TOKEN_REQUIRED" })
-            val answer = DemoRag(library, gateway).ask(arg(1), arg(2), arg(3)) { evidence ->
+            val answer = DemoRag(library, demoGateway()).ask(arg(1), arg(2), arg(3), onAccepted = { id ->
+                println("Demo query ID: $id (use ask cancel $id in another terminal)")
+                System.out.flush()
+            }) { evidence ->
                 println("Demo gateway will receive the question and this one excerpt from version ${evidence.version.take(12)}:")
                 println(evidence.text)
                 print("Type YES to send once: ")
@@ -125,6 +130,12 @@ private fun runCommand(args: Array<String>) {
         }
         else -> throw IllegalArgumentException("UNKNOWN_COMMAND (see help)")
     }
+}
+
+private fun demoGateway(): Gateway {
+    require(System.getenv("READER_ALLOW_DEMO_AI") == "true") { "DEMO_AI_DISABLED" }
+    return Gateway(URI.create(System.getenv("READER_GATEWAY_URL") ?: "http://127.0.0.1:8080"),
+        requireNotNull(System.getenv("READER_ACCESS_TOKEN")) { "ACCESS_TOKEN_REQUIRED" })
 }
 
 internal fun databasePath(): Path = System.getenv("READER_LOCAL_DB")?.takeIf { it.isNotBlank() }?.let { Path.of(it) }

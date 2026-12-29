@@ -26,7 +26,7 @@ gradle -p product/client :windowsApp:run --args='gui'
 
 分发包入口为 `product/client/windowsApp/build/install/windowsApp/bin/windowsApp.bat`；运行 `help` 查看 CLI。默认库为 `%LOCALAPPDATA%/IntelligentReader/reader.db`，可用 `READER_LOCAL_DB` 指向独立测试库。CLI `import` 后执行 `process`；也可在界面中导入或刷新时处理待执行任务。GUI 入门支持导入、阅读、检索和笔记，版本更换、位置、导出及演示问答使用 CLI。
 
-Windows 演示问答的 SSE 等待超出 3 秒会关闭本地流并以最终结果轮询降级；调用线程被中断时也关闭流，但不继续轮询（PV-W04）。本地中断不代表服务端任务已取消，不影响独立的本地检索。
+Windows 演示问答的 SSE 等待超出 3 秒会关闭本地流并轮询最终结果；调用线程被中断时不继续轮询，也不自动发送取消请求（PV-W04）。服务端受理后 CLI 会立即显示查询 ID；如需停止服务端演示任务，在另一终端沿用相同网关和已授权会话，运行 `windowsApp.bat ask cancel <query-id>`。取消只发送查询 ID，不重发问题或摘录。返回 `cancelled` 才确认已取消；`completed` 表示答案已先完成，`failed` 表示任务已失败；`AI_CANCEL_UNCONFIRMED` 不表示已取消（PV-W07）。独立的本地检索不受影响。
 
 可选 OCR：在当前终端配置 `READER_OCR_TESSERACT` 为可信本地 `tesseract.exe` 的绝对路径，`READER_OCR_TESSDATA` 为本地模型目录绝对路径，`READER_OCR_LANG` 为已安装的语言，例如 `eng` 或 `chi_sim+eng`。不自动搜索、安装或联网调用引擎。只处理无原生文本的 PDF 页面，OCR 结果进入本地索引；应用尝试清理临时图像和文本。OCR 受页数、像素和子进程执行时间限制，未成功的页面仍标 `OCR_REQUIRED`。无已索引块的失败文档或待 OCR 文档可以 `retry <document-id>` 再 `process`；有既有文本块的版本不重排锚点。首次验证请使用新建的本地测试库和合成扫描 PDF。
 

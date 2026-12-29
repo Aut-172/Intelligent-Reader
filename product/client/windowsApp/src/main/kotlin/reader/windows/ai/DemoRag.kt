@@ -3,6 +3,7 @@ package reader.windows.ai
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import reader.windows.local.LocalLibrary
+import java.io.IOException
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -24,7 +25,8 @@ internal data class Citation(val reference: String, val status: CitationStatus, 
 internal data class Answer(val text: String, val citations: List<Citation>)
 
 internal class DemoRag(private val library: LocalLibrary, private val gateway: Gateway) {
-    fun ask(documentId: String, searchPhrase: String, question: String, approve: (Evidence) -> Boolean): Answer? {
+    fun ask(documentId: String, searchPhrase: String, question: String,
+        onAccepted: (String) -> Unit = {}, approve: (Evidence) -> Boolean): Answer? {
         require(question.isNotBlank() && question.length <= 600) { "INVALID_QUESTION" }
         val evidence = library.search(searchPhrase, documentId).firstNotNullOfOrNull { hit ->
             val source = hit.block.text
@@ -42,7 +44,7 @@ internal class DemoRag(private val library: LocalLibrary, private val gateway: G
         } ?: return null
         if (!approve(evidence)) return null
         check(verify(evidence) == CitationStatus.VERIFIED) { "EVIDENCE_CHANGED_BEFORE_SEND" }
-        val answer = gateway.answer(question, evidence)
+        val answer = gateway.answer(question, evidence, onAccepted)
         val output = answer.path("answer").textValue()
         val references = answer.path("citationRefs")
         check(answer.path("schemaVersion").textValue() == "1" && output != null && output.length in 1..4_000 &&
@@ -73,7 +75,7 @@ internal class Gateway(server: URI, private val token: String) {
         endpoint = server.resolve("/api/v1/ai/queries")
     }
 
-    fun answer(question: String, evidence: Evidence): JsonNode {
+    fun answer(question: String, evidence: Evidence, onAccepted: (String) -> Unit = {}): JsonNode {
         val key = UUID.randomUUID().toString()
         val versions = listOf(evidence.version)
         val body = mapOf(
@@ -92,6 +94,7 @@ internal class Gateway(server: URI, private val token: String) {
         check(created.statusCode() == 202) { "AI_CREATE_FAILED_${created.statusCode()}" }
         val id = UUID.fromString(mapper.readTree(created.body()).path("queryId").asText()).toString()
         val result = URI.create("$endpoint/$id")
+        onAccepted(id)
         val stream = client.sendAsync(request(URI.create("$result/events"), "text/event-stream").GET().build(), HttpResponse.BodyHandlers.discarding())
         try {
             stream.get(3, TimeUnit.SECONDS)
@@ -114,11 +117,36 @@ internal class Gateway(server: URI, private val token: String) {
                     val seconds = response.headers().firstValue("Retry-After").orElse("1").toLongOrNull()?.coerceIn(1, 3) ?: 1
                     Thread.sleep(seconds * 1000)
                 }
-                "failed", "cancelled" -> error("AI_QUERY_NOT_COMPLETED")
+                "cancelled" -> error("AI_QUERY_CANCELLED")
+                "failed" -> error("AI_QUERY_NOT_COMPLETED")
                 else -> error("INVALID_AI_STATUS")
             }
         }
         error("AI_POLL_TIMEOUT")
+    }
+
+    fun cancel(queryId: String): String {
+        val id = runCatching { UUID.fromString(queryId).toString() }.getOrNull()
+        require(id != null && id.equals(queryId, ignoreCase = true)) { "INVALID_AI_QUERY_ID" }
+        val cancel = request(URI.create("$endpoint/$id/cancel"), "application/json")
+            .header("Idempotency-Key", UUID.randomUUID().toString())
+            .POST(HttpRequest.BodyPublishers.noBody()).build()
+        val result = try {
+            val response = client.send(cancel, HttpResponse.BodyHandlers.ofString())
+            check(response.statusCode() == 200) { "AI_CANCEL_FAILED_${response.statusCode()}" }
+            mapper.readTree(response.body())
+        } catch (_: IOException) {
+            error("AI_CANCEL_UNCONFIRMED")
+        }
+        check(result != null && result.path("queryId").textValue() == id) { "AI_CANCEL_MISMATCH" }
+        val status = result.path("status").textValue()
+        val requested = result.path("cancelRequested")
+        val available = result.path("finalAlreadyAvailable")
+        check(status != null && status in setOf("cancelled", "completed", "failed") && requested.isBoolean && available.isBoolean &&
+            requested.booleanValue() == (status == "cancelled") && available.booleanValue() == (status == "completed")) {
+            "INVALID_AI_CANCEL_RESULT"
+        }
+        return status
     }
 
     private fun request(uri: URI, accept: String) = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5))
