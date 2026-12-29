@@ -89,4 +89,25 @@ class ReaderContentTest {
         assertEquals("reader notes", searchPreview("reader\nnotes", "reader notes"))
         assertEquals("a".repeat(84) + "…", searchPreview("a".repeat(84) + "😀!", "missing"))
     }
+
+    @Test fun indexesMarkdownHeadingChangesAndPagesAtTheirFirstBlock() {
+        val headings = listOf(Block(0, null, null, "Intro"), Block(1, null, "Top", "# Top"),
+            Block(2, null, "Top", "Paragraph"), Block(3, null, "Top / Section", "## Section"))
+        val rendered = renderReaderContent(document, headings, emptyList(), null)
+        assertEquals(listOf(OutlineEntry(1, "Top · block 1"), OutlineEntry(3, "Top / Section · block 3")),
+            rendered.outline.entries)
+        assertEquals(rendered.text.indexOf("[3]"), rendered.offsetAt(rendered.outline.entries.last().ordinal))
+        assertEquals(listOf(OutlineEntry(3, "Page 1 · block 3"), OutlineEntry(9, "Page 3 · block 9")),
+            documentOutline(listOf(blocks.first(), blocks.last().copy(page = 1), blocks.last().copy(ordinal = 9, page = 3))).entries)
+        assertTrue(documentOutline(listOf(headings.first())).entries.isEmpty())
+    }
+
+    @Test fun limitsOutlineSizeAndReportsTruncation() {
+        val many = List(501) { index -> Block(index, null, "Section $index", "Body") }
+        val result = documentOutline(many)
+        assertEquals(500, result.entries.size)
+        assertEquals(499, result.entries.last().ordinal)
+        assertTrue(result.truncated)
+        assertFalse(documentOutline(many.take(500)).truncated)
+    }
 }

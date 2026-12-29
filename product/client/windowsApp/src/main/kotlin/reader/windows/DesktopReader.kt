@@ -62,6 +62,7 @@ private class DesktopReader {
         button("Import") { chooseImport() }
         button("Refresh") { refresh() }
         button("Read document") { selected()?.let(::read) }
+        button("Outline", actions) { showOutline() }
         navigation.add(query)
         navigation.add(searchAll)
         button("Search") {
@@ -142,6 +143,24 @@ private class DesktopReader {
     }
 
     private fun selected() = documents.getOrNull(list.selectedIndex)
+
+    private fun showOutline() {
+        val document = displayedDocument?.takeIf { it == selected() }
+        val outline = displayedContent?.outline
+        if (document == null || outline == null) {
+            status.text = "Open a document to view its outline."
+            return
+        }
+        if (outline.entries.isEmpty()) {
+            status.text = "No Markdown sections or indexed PDF pages in this document."
+            return
+        }
+        val choices = outline.entries.toTypedArray()
+        val prompt = if (outline.truncated) "Select an entry (first ${choices.size} shown):" else "Select an entry to open its text:"
+        val choice = JOptionPane.showInputDialog(window, prompt, "Document outline", JOptionPane.PLAIN_MESSAGE,
+            null, choices, choices.first()) as? OutlineEntry ?: return
+        if (selected() == document) read(document, choice.ordinal)
+    }
 
     private fun askDemo(document: Document) {
         if (System.getenv("READER_ALLOW_DEMO_AI") != "true") {
@@ -375,7 +394,8 @@ private class DesktopReader {
 
 internal data class BlockAnchor(val ordinal: Int, val start: Int, val bodyStart: Int, val end: Int)
 
-internal data class ReaderContent(val text: String, val anchors: List<BlockAnchor>, val position: Position?) {
+internal data class ReaderContent(val text: String, val anchors: List<BlockAnchor>, val position: Position?,
+                                  val outline: DocumentOutline) {
     fun ordinalAt(offset: Int): Int? = anchors.firstOrNull { offset >= it.start && offset < it.end }?.ordinal
 
     fun offsetAt(ordinal: Int): Int? = anchors.firstOrNull { it.ordinal == ordinal }?.start
@@ -422,5 +442,5 @@ internal fun renderReaderContent(document: Document, blocks: List<Block>, notes:
         if (notes.isNotEmpty()) appendLine("\nNotes")
         notes.forEach { appendLine("[${it.ordinal}${if (it.stale) ", stale" else ""}] ${it.text}") }
     }
-    return ReaderContent(text, anchors, position)
+    return ReaderContent(text, anchors, position, documentOutline(blocks))
 }
