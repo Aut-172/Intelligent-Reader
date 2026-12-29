@@ -3,6 +3,8 @@ package reader.androidapp
 import android.content.Context
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.util.UUID
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -61,6 +63,30 @@ class LocalImportDeviceTest {
             assertTrue(library.retryImport(retry))
             library.processImport(retry) { false }
             assertEquals(retry, library.documents().single().id)
+        }
+    }
+
+    @Test fun missingOrCorruptSnapshotStaysInQueueWithoutPublishing() {
+        val (missing, corrupt) = library().use { library ->
+            val missing = library.stageImport("missing.txt", false) { "original".byteInputStream() }
+            assertTrue(File(storageRoot, "documents/$missing.txt").delete())
+            val missingFailure = runCatching { library.processImport(missing) { false } }.exceptionOrNull()
+            assertTrue(missingFailure is FileNotFoundException)
+            library.failImport(missing, importProcessingError(missingFailure as IOException)!!)
+
+            val corrupt = library.stageImport("corrupt.txt", false) { byteArrayOf(0xC3.toByte()).inputStream() }
+            val corruptFailure = runCatching { library.processImport(corrupt) { false } }.exceptionOrNull()
+            assertTrue(corruptFailure is UserFacingFailure)
+            library.failImport(corrupt, corruptFailure!!.message!!)
+            missing to corrupt
+        }
+        library().use { library ->
+            library.processImport(missing) { false }
+            library.processImport(corrupt) { false }
+            assertTrue(library.documents().isEmpty())
+            val tasks = library.importTasks().associateBy { it.id }
+            assertEquals("本地副本丢失或不可读；请丢弃任务并重新导入", tasks[missing]?.error)
+            assertEquals("文件不是有效的 UTF-8 文本", tasks[corrupt]?.error)
         }
     }
 

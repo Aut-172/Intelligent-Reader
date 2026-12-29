@@ -24,8 +24,8 @@ class ImportWorker(context: Context, parameters: WorkerParameters) : Worker(cont
                 if (isStopped) Result.retry() else Result.success()
             } catch (failure: UserFacingFailure) {
                 fail(library, id, failure.message ?: "无法解析本地副本")
-            } catch (_: IOException) {
-                retryOrFail(library, id)
+            } catch (failure: IOException) {
+                importProcessingError(failure)?.let { fail(library, id, it) } ?: retryOrFail(library, id)
             } catch (_: SQLiteException) {
                 retryOrFail(library, id)
             }

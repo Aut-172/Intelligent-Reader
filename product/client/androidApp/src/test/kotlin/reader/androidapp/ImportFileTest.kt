@@ -1,12 +1,20 @@
 package reader.androidapp
 
 import java.io.ByteArrayOutputStream
+import java.io.FileNotFoundException
+import java.io.IOException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ImportFileTest {
+    @Test fun missingSnapshotIsActionableButOtherIoCanRetry() {
+        assertEquals("本地副本丢失或不可读；请丢弃任务并重新导入",
+            importProcessingError(FileNotFoundException("private path must not be shown")))
+        assertEquals(null, importProcessingError(IOException("temporary failure")))
+    }
+
     @Test fun copiesUpToTheLimitWithoutWritingAnOversizedChunk() {
         val bytes = byteArrayOf(7, 8, 9, 10)
         val output = ByteArrayOutputStream()

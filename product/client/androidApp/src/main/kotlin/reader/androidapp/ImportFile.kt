@@ -1,5 +1,7 @@
 package reader.androidapp
 
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
@@ -9,6 +11,9 @@ import java.security.MessageDigest
 import reader.core.TextParser
 
 internal const val MAX_IMPORT_BYTES = 10 * 1024 * 1024
+
+internal fun importProcessingError(failure: IOException): String? =
+    if (failure is FileNotFoundException) "本地副本丢失或不可读；请丢弃任务并重新导入" else null
 
 internal fun copyImportBytes(input: InputStream, output: OutputStream, limit: Int = MAX_IMPORT_BYTES) {
     val buffer = ByteArray(8192)
