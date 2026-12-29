@@ -68,5 +68,24 @@ class LocalLibraryTest {
         assertTrue(library.processNext())
         assertEquals("OCR_REQUIRED", library.documents().single().degradation)
         assertTrue(library.blocks(document.id).isEmpty())
+        library.retryUnindexed(document.id)
+        assertEquals("QUEUED", library.tasks().single().status)
+        assertEquals(0, library.tasks().single().attempts)
+        assertTrue(library.processNext())
+        assertEquals("OCR_REQUIRED", library.documents().single().degradation)
+    }
+
+    @Test fun retryDoesNotReplaceExistingIndexOrNoteAnchors() {
+        val source = root.resolve("native.txt").apply { writeText("Existing text with notes") }
+        val library = LocalLibrary(database)
+        val document = library.import(source)
+        assertTrue(library.processNext())
+        val note = library.saveNote(document.id, document.version, 0, "Do not move this anchor")
+        Storage(database).write { db ->
+            db.execute("UPDATE version SET degradation='OCR_REQUIRED' WHERE hash=?", document.version)
+        }
+        assertFailsWith<IllegalArgumentException> { library.retryUnindexed(document.id) }
+        assertEquals(note, library.notes(document.id).single())
+        assertEquals("Existing text with notes", library.search("Existing").single().block.text)
     }
 }

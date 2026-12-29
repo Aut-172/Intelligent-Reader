@@ -16,6 +16,7 @@ fun main(args: Array<String>) {
         println("""Intelligent Reader (Windows)
             |import <file> [document-id]    import, or explicitly register a new version
             |process                      process persisted tasks
+            |retry <document-id>          requeue an unindexed failed or OCR-required document
             |tasks | list                  inspect local state
             |read <document-id>            read page/section blocks
             |search <phrase> [document-id] full-text search, optionally scoped to a document
@@ -69,6 +70,7 @@ private fun runCommand(args: Array<String>) {
     when (args[0]) {
         "import" -> { length(2, 3); println(library.import(Path.of(arg(1)), args.getOrNull(2))) }
         "process" -> { length(1); var count = 0; while (library.processNext()) count++; println("Processed tasks: $count") }
+        "retry" -> { length(2); library.retryUnindexed(arg(1)); println("Task queued for retry") }
         "tasks" -> { length(1); library.tasks().forEach(::println) }
         "list" -> { length(1); library.documents().forEach(::println) }
         "read" -> {

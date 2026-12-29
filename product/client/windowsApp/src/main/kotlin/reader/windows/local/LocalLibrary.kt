@@ -54,6 +54,19 @@ class LocalLibrary(database: Path, private val clock: Clock = Clock.systemUTC())
         }
     }
 
+    fun retryUnindexed(documentId: String) = storage.write { db ->
+        val hash = db.rows("SELECT current_hash FROM document WHERE id=?", documentId) { getString(1) }.singleOrNull()
+        requireNotNull(hash) { "DOCUMENT_NOT_FOUND" }
+        require(db.execute("""UPDATE task SET status='QUEUED',attempts=0,lease_until=NULL,owner=NULL,failure=NULL
+            WHERE version_hash=? AND (status='FAILED' OR (status='SUCCEEDED' AND EXISTS (
+                SELECT 1 FROM version WHERE hash=? AND degradation='OCR_REQUIRED'
+            ))) AND NOT EXISTS (SELECT 1 FROM content_block WHERE version_hash=?)""", hash, hash, hash) == 1) {
+            "RETRY_REQUIRES_UNINDEXED_FAILED_OR_OCR_DOCUMENT"
+        }
+        db.execute("UPDATE version SET status='QUEUED',degradation=NULL WHERE hash=?", hash)
+        Unit
+    }
+
     fun processNext(): Boolean {
         val now = clock.millis()
         val owner = UUID.randomUUID().toString()
