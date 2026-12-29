@@ -12,6 +12,8 @@ import java.net.InetSocketAddress
 import java.net.URI
 import java.nio.file.Path
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -154,6 +156,58 @@ class ProgressSyncTest {
         assertTrue(remote.requests.isEmpty())
         assertEquals(0, library.position(document.id)?.ordinal)
         assertEquals("Local note", library.notes(document.id).single().text)
+    }
+
+    @Test fun preservesTheQueueAndLocalStateWhileTheGatewayClosesSync() {
+        val library = LocalLibrary(database)
+        val document = library.import(root.resolve("doc.txt").apply { writeText("First\n\nSecond") })
+        assertTrue(library.processNext())
+        library.savePosition(document.id, document.version, 0)
+        library.saveNote(document.id, document.version, 0, "Local note")
+        val session = UUID.randomUUID()
+        val unavailable = AtomicBoolean()
+        val requests = ConcurrentLinkedQueue<String>()
+        val entity = progressEntity(document.version)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/v1/") { exchange ->
+            exchange.use {
+                requests += exchange.requestURI.toString()
+                exchange.requestBody.readAllBytes()
+                val (status, body) = when {
+                    exchange.requestURI.path == "/api/v1/session/current" ->
+                        200 to """{"sessionId":"$session","deviceId":"$device"}"""
+                    unavailable.get() -> 503 to """{"code":"SYNC_UNAVAILABLE","retryable":false}"""
+                    else -> 200 to """{"syncEpoch":1,"serverRevision":1,"nextCursor":"before-recovery","changes":[
+                        {"revision":1,"entityType":"READING_PROGRESS","entityId":"$entity","deleted":false,
+                         "payload":{"documentVersionHash":"${document.version}","progressPercent":80}}]}"""
+                }
+                val bytes = body.encodeToByteArray()
+                exchange.sendResponseHeaders(status, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+        }
+        server.start()
+        try {
+            val remote = ProgressHttp(URI("http://127.0.0.1:${server.address.port}"), "t".repeat(43), session, device)
+            val sync = ProgressSync(database, remote.scope, device, remote)
+            sync.pull()
+            val queued = sync.queue(document.id, 1)
+            val beforeRecovery = sync.observed()
+            unavailable.set(true)
+            val push = assertFailsWith<SyncRejected> { sync.push(queued.id) }
+            assertEquals("SYNC_UNAVAILABLE", push.code)
+            assertFalse(push.conflict)
+            assertEquals("SYNC_UNAVAILABLE", assertFailsWith<SyncRejected> { sync.pull() }.code)
+            val restarted = ProgressSync(database, remote.scope, device, remote)
+            assertEquals(queued, restarted.outbox().single())
+            assertEquals(beforeRecovery, restarted.observed())
+            assertEquals("SYNC_UNAVAILABLE", assertFailsWith<SyncRejected> { restarted.pull() }.code)
+            assertEquals(2, requests.count { it.endsWith("cursor=before-recovery") })
+            assertEquals(0, library.position(document.id)?.ordinal)
+            assertEquals("Local note", library.notes(document.id).single().text)
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test fun rebasesThroughPagesIncludingNonProgressChangesAndKeepsLocalState() {

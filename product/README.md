@@ -71,6 +71,8 @@ V4 默认关闭。100 次 / USD 2 的累计硬上限按每次最大 token 用量
 
 `sync rebase` 不能补回服务端快照缺失的删除记录。隔离 PostgreSQL 对照试验（PV-S10）中，仅推进纪元会拒绝旧游标，但若快照早于删除，从头拉取仍会看到旧内容。RD-07 A 要求用库外证据证明已确认删除未丢失，再按[恢复放行手册](server/ops/sync-recovery.md)做库内检查、验证新纪元和人工放行（PV-S11）；实际日志归档和生产恢复未验收。
 
+Windows 收到 `503 SYNC_UNAVAILABLE` 时，不把操作标成冲突，不改游标或远端快照；已排队的操作、阅读位置和笔记保留。待同步恢复后，再按服务端返回的纪元处理旧操作，不自动重发（PV-W08）。
+
 ## Android 验证
 
 构建需要 JDK 21、Gradle、Android SDK Platform 35 和 Build Tools 35.0.0；本轮使用 Gradle 9.5.1。设置 `ANDROID_HOME` 或本地 `client/local.properties` 的 `sdk.dir`，然后运行：
