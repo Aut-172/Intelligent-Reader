@@ -81,7 +81,7 @@ class ProgressSyncTest {
         assertEquals(1, remote.requests.size)
         assertEquals("DISCARDED", sync.discard(original.id).status)
         remote.batch = ProgressBatch(Checkpoint(1, 3, "page-3"),
-            listOf(RemoteProgress(progressEntity(document.version), 3, document.version, 100, false)))
+            listOf(RemoteProgress(progressEntity(document.version), 3, document.version, 100, false)), listOf(1, 2, 3))
         sync.pull()
         assertEquals(100, sync.observed().single().percent)
         assertEquals(0, library.position(document.id)?.ordinal)
@@ -307,18 +307,66 @@ class ProgressSyncTest {
             val sync = ProgressSync(database, remote.scope, device, remote)
             assertEquals(listOf(1L), sync.pull().revisions)
             nextCursor.set("never-publish")
-            for (invalid in listOf(listOf(2L, 4L), listOf(3L, 2L), listOf(2L, 2L), listOf(4L, 5L))) {
+            for (invalid in listOf(listOf(2L, 4L), listOf(3L, 2L), listOf(2L, 2L), listOf(4L, 5L),
+                listOf(1L, 2L), listOf(3L, 4L), emptyList())) {
                 page.set(invalid)
                 assertEquals("SYNC_INVALID_RESPONSE", assertFailsWith<IllegalStateException> { sync.pull() }.message)
             }
             page.set(listOf(2, 3, 4))
+            nextCursor.set("pull-1")
+            assertEquals("SYNC_INVALID_RESPONSE", assertFailsWith<IllegalStateException> { sync.pull() }.message)
             nextCursor.set("pull-4")
-            assertEquals(listOf(2L, 3L, 4L), sync.pull().revisions)
-            assertEquals(listOf("limit=100") + List(5) { "limit=100&cursor=pull-1" }, requests.toList())
+            val restarted = ProgressSync(database, remote.scope, device, remote)
+            assertEquals(listOf(2L, 3L, 4L), restarted.pull().revisions)
+            page.set(emptyList())
+            assertTrue(restarted.pull().revisions.isEmpty())
+            assertEquals(listOf("limit=100") + List(9) { "limit=100&cursor=pull-1" } + "limit=100&cursor=pull-4",
+                requests.toList())
             assertTrue(sync.observed().isEmpty())
         } finally {
             server.stop(0)
         }
+    }
+
+    @Test fun migratesLegacyCursorByReplayingFromZeroWithoutOverwritingNewerObservations() {
+        val scope = "gateway/session"
+        val entity = UUID.randomUUID().toString()
+        val previous = Checkpoint(5, 3, "unknown-consumed-revision")
+        val older = RemoteProgress(entity, 1, "a".repeat(64), 25, false)
+        val tombstone = older.copy(revision = 2, percent = null, deleted = true)
+        Storage(database).write { connection ->
+            connection.execute("ALTER TABLE progress_checkpoint DROP COLUMN consumed_revision")
+            connection.execute("PRAGMA user_version = 2")
+            connection.execute("INSERT INTO progress_checkpoint VALUES(?,?,?,?)", scope, previous.epoch, previous.revision, previous.cursor)
+            connection.execute("INSERT INTO remote_progress VALUES(?,?,?,?,?,?)", scope, entity, 2, older.version, null, 1)
+        }
+        val remote = Stub()
+        val sync = ProgressSync(database, scope, device, remote)
+        remote.onPull = { cursor ->
+            assertEquals(null, cursor)
+            ProgressBatch(Checkpoint(5, 3, "gap"), emptyList(), listOf(2))
+        }
+        assertEquals("SYNC_INVALID_RESPONSE", assertFailsWith<IllegalStateException> { sync.pull() }.message)
+        Storage(database).read { connection ->
+            assertEquals(previous.cursor to null, connection.rows("SELECT cursor,consumed_revision FROM progress_checkpoint") {
+                getString(1) to getObject(2)
+            }.single())
+        }
+        assertEquals(listOf(tombstone), sync.observed())
+
+        val missed = RemoteProgress(UUID.randomUUID().toString(), 3, "b".repeat(64), 40, false)
+        remote.onPull = { cursor ->
+            when (cursor) {
+                null -> ProgressBatch(Checkpoint(5, 3, "replayed-1"), listOf(older))
+                "replayed-1" -> ProgressBatch(Checkpoint(5, 3, "replayed-3"), listOf(tombstone, missed))
+                else -> error("unexpected replay cursor: $cursor")
+            }
+        }
+        assertEquals(listOf(1L), sync.pull().revisions)
+        assertEquals(listOf(tombstone), sync.observed())
+        val restarted = ProgressSync(database, scope, device, remote)
+        assertEquals(listOf(2L, 3L), restarted.pull().revisions)
+        assertEquals(listOf(tombstone, missed), restarted.observed())
     }
 
     @Test fun rebasesThroughPagesIncludingNonProgressChangesAndKeepsLocalState() {
@@ -381,7 +429,7 @@ class ProgressSyncTest {
     @Test fun failedReplayDoesNotReplaceTheOldCheckpointOrDeletion() {
         val entity = UUID.randomUUID().toString()
         val tombstone = RemoteProgress(entity, 2, null, null, true)
-        val previous = ProgressBatch(Checkpoint(5, 2, "old"), listOf(tombstone))
+        val previous = ProgressBatch(Checkpoint(5, 2, "old"), listOf(tombstone), listOf(1, 2))
         val remote = Stub().also { it.batch = previous }
         val sync = ProgressSync(database, "gateway/session", device, remote)
         sync.pull()
@@ -401,9 +449,9 @@ class ProgressSyncTest {
         assertEquals(listOf(tombstone), sync.observed())
         remote.onPull = { cursor ->
             assertEquals("old", cursor)
-            previous
+            previous.copy(changes = emptyList(), revisions = emptyList())
         }
-        assertEquals(previous, sync.pull())
+        assertEquals(previous.checkpoint, sync.pull().checkpoint)
     }
 
     @Test fun interruptedLaterPageKeepsOldSnapshotAndCheckpointUntilFullRetry() {
@@ -411,7 +459,7 @@ class ProgressSyncTest {
         val newEntity = UUID.randomUUID().toString()
         val oldDeletion = RemoteProgress(oldEntity, 2, null, null, true)
         val newProgress = RemoteProgress(newEntity, 1, "new-version", 75, false)
-        val previous = ProgressBatch(Checkpoint(5, 2, "old"), listOf(oldDeletion))
+        val previous = ProgressBatch(Checkpoint(5, 2, "old"), listOf(oldDeletion), listOf(1, 2))
         val firstPage = ProgressBatch(Checkpoint(6, 2, "page-one"), listOf(newProgress))
         val lastPage = ProgressBatch(Checkpoint(6, 2, "complete"), listOf(oldDeletion))
         val remote = Stub().also { it.batch = previous }
@@ -464,13 +512,14 @@ class ProgressSyncTest {
 
         assertEquals("ACKED", sync.push(queued.id).status)
         assertTrue(sync.observed().isEmpty())
+        remote.batch = remote.batch.copy(revisions = emptyList())
         assertEquals(2L, sync.pull().checkpoint.epoch)
     }
 
     @Test fun expiredCursorLeavesTheLastCheckpointAndTombstoneUntouched() {
         val entity = UUID.randomUUID().toString()
         val tombstone = RemoteProgress(entity, 2, null, null, true)
-        val previous = ProgressBatch(Checkpoint(5, 2, "cursor-before-expiry"), listOf(tombstone))
+        val previous = ProgressBatch(Checkpoint(5, 2, "cursor-before-expiry"), listOf(tombstone), listOf(1, 2))
         val remote = Stub().also { it.batch = previous }
         val sync = ProgressSync(database, "gateway/session", device, remote)
         sync.pull()
@@ -484,16 +533,16 @@ class ProgressSyncTest {
         remote.pullFailure = null
         remote.onPull = { cursor ->
             assertEquals("cursor-before-expiry", cursor)
-            previous
+            previous.copy(changes = emptyList(), revisions = emptyList())
         }
-        assertEquals(previous, sync.pull())
+        assertEquals(previous.checkpoint, sync.pull().checkpoint)
         assertEquals(observedBeforeExpiry, sync.observed())
     }
 
     @Test fun recoveryGateRefusalDoesNotStartReplayOrChangeTheLocalSnapshot() {
         val entity = UUID.randomUUID().toString()
         val tombstone = RemoteProgress(entity, 2, null, null, true)
-        val previous = ProgressBatch(Checkpoint(5, 2, "before-recovery"), listOf(tombstone))
+        val previous = ProgressBatch(Checkpoint(5, 2, "before-recovery"), listOf(tombstone), listOf(1, 2))
         val remote = Stub().also { it.batch = previous }
         val sync = ProgressSync(database, "gateway/session", device, remote)
         sync.pull()
@@ -512,7 +561,8 @@ class ProgressSyncTest {
         assertEquals(observedBeforeRecovery, sync.observed())
         remote.validationFailure = null
         remote.onPull = null
-        assertEquals(previous, sync.pull())
+        remote.batch = previous.copy(changes = emptyList(), revisions = emptyList())
+        assertEquals(previous.checkpoint, sync.pull().checkpoint)
     }
 
     private class Stub : ProgressRemote {

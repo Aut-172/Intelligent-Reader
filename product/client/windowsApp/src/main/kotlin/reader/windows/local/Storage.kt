@@ -12,12 +12,14 @@ internal class Storage(private val path: Path) {
         Files.createDirectories(path.toAbsolutePath().parent)
         write { db ->
             val current = db.rows("PRAGMA user_version") { getInt(1) }.single()
-            check(current in 0..2) { "Unsupported local database version: $current" }
+            check(current in 0..3) { "Unsupported local database version: $current" }
             db.createStatement().use { statement ->
                 if (current == 0) schema.forEach(statement::execute)
-                if (current < 2) {
-                    progressSyncSchema.forEach(statement::execute)
-                    statement.execute("PRAGMA user_version = 2")
+                if (current < 2) progressSyncSchema.forEach(statement::execute)
+                if (current < 3) {
+                    statement.execute("""ALTER TABLE progress_checkpoint ADD COLUMN consumed_revision INTEGER
+                        CHECK (consumed_revision BETWEEN 0 AND server_revision)""")
+                    statement.execute("PRAGMA user_version = 3")
                 }
             }
         }
