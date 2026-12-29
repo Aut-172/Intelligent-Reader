@@ -28,6 +28,8 @@ gradle -p product/client :windowsApp:run --args='gui'
 
 本地演示网关按下文启用后，选中文档并点 `Demo ask`。输入检索词和问题后，界面预览问题与当前版本的一条摘录；确认后才提交，并展示答案、端侧引用核验状态和查询 ID。桌面入口仅接受 `http://127.0.0.1` 上的网关（默认端口 8080），不使用代理、不跟随重定向。演示默认关闭，日常本地检索不要求启动网关；真实模型接入状态不变（PV-W25）。
 
+答案中的当前版本引用通过核验时，可点 `Open cited block` 跳到本机原文段落，并选中确切的引用摘录。客户端跳转前再次核对版本、段落和摘录，失效时提示刷新，不尝试猜测位置或联网（PV-W26/W27）。
+
 Windows 演示问答的 SSE 等待超出 3 秒会关闭本地流并轮询最终结果；调用线程被中断时不继续轮询，也不自动发送取消请求（PV-W04）。服务端受理后 CLI 会立即显示查询 ID；如需停止服务端演示任务，在另一终端沿用相同网关和已授权会话，运行 `windowsApp.bat ask cancel <query-id>`。取消只发送查询 ID，不重发问题或摘录。返回 `cancelled` 才确认已取消；`completed` 表示答案已先完成，`failed` 表示任务已失败；`AI_CANCEL_UNCONFIRMED` 不表示已取消（PV-W07）。独立的本地检索不受影响。
 
 可选 OCR：在当前终端配置 `READER_OCR_TESSERACT` 为可信本地 `tesseract.exe` 的绝对路径，`READER_OCR_TESSDATA` 为本地模型目录绝对路径，`READER_OCR_LANG` 为已安装的语言，例如 `eng` 或 `chi_sim+eng`。不自动搜索、安装或联网调用引擎。只处理无原生文本的 PDF 页面，OCR 结果进入本地索引；应用尝试清理临时图像和文本。OCR 受页数、像素和子进程执行时间限制，未成功的页面仍标 `OCR_REQUIRED`。无已索引块的失败文档或待 OCR 文档可以 `retry <document-id>` 再 `process`；有既有文本块的版本不重排锚点。首次验证请使用新建的本地测试库和合成扫描 PDF。
@@ -48,6 +50,7 @@ java -jar product/server/target/reader-server-0.1.0-SNAPSHOT.jar
 同步推送和拉取默认关闭，已授权请求返回 `503 SYNC_UNAVAILABLE`；登录和当前会话接口不受该开关影响。对新建的隔离联调库，需在启动服务前显式设置 `READER_SYNC_ENABLED=true` 才能测试同步；恢复库不能直接沿用此设置，须先按[恢复放行手册](server/ops/sync-recovery.md)核验。
 
 - REST 请求均携带 `X-Contract-Version: 1`；除登录/刷新外需 `Authorization: Bearer …`。同步 push、设备撤销和 AI 创建/取消需要 `Idempotency-Key`。
+- `/api/v1/` 的令牌、同步、问答（含 SSE）和认证失败响应均设置 `Cache-Control: no-store`；非 API 路径不受影响（PV-S17）。
 - 登录：`POST /api/v1/session/login`，JSON 字段 `loginName`、`password`、`deviceId`（UUID）、`clientVersion`；不要把真实口令或令牌放到 Git 或终端历史。`GET /api/v1/session/current` 返回当前授权的会话与设备 ID。服务端同步载荷只允许结构化进度、受限短笔记和删除，详见 `server/src/main/java/reader/server/identitysync/package-info.java`；Windows 客户端当前仅同步进度。
 - AI 演示默认关闭。仅在本地联调时配置服务端 `READER_AI_DEMO_ENABLED=true`，客户端 `READER_ALLOW_DEMO_AI=true`、`READER_ACCESS_TOKEN` 和可选 `READER_GATEWAY_URL`。完成本地索引后运行 `windowsApp.bat ask <document-id> <search-phrase> <question>`，核对预览后输入 `YES` 才发送一个短片段。默认是环回 HTTP，非环回必须 HTTPS；客户端不跟随重定向。演示适配器不调用外部模型。
 - `POST /api/v1/ai/queries` 创建请求；`GET /api/v1/ai/queries/{queryId}/events` 提供状态事件；`GET /api/v1/ai/queries/{queryId}` 返回固化结果，`POST …/{queryId}/cancel` 用于取消。不将事件当作最终答案。演示不持久化问题或原证据，服务重启后明确失败而不是重新外发。
@@ -91,6 +94,8 @@ Android 单元测试与 debug APK 编译已在本机验证，产物位于 `clien
 
 在书架进入本地 PDF 页面，选择可信文件只预览；另行点击导入才会保存应用私有副本，可在 PDF 列表重开或移除（最多 20 份，每份 25 MiB）。主进程仅把只读文件描述符和页码交给非导出的隔离渲染服务；服务不可用时不回退到主进程解析。API 34 模拟器覆盖合成文件的发布、重开和遗留暂存文件清理；后者通过构造孤立暂存文件验证，不等同于强停、低存储或真实 SAF 提供方验收（PV-A19/A20）。
 
+从 PDF 列表重开私有副本时，恢复上次成功显示的页；无法恢复时尝试首页。页码只保存在本机，随副本移除，选择器临时预览不记录持久页码（PV-A24）。
+
 笔记导出使用 SQLite V4 的持久队列：先保存私有 Markdown 快照，再选择具有持久写入授权的 SAF 目标；WorkManager 交付，结果不确定时不自动重写目标。新版流程通过导出单测和两个 APK 构建，设备验收待补（PV-A21）。
 
 在 Android 阅读界面点按「范围」切换当前文档与文档库。文档库搜索离线扫描最近 20 篇 TXT / Markdown，最多读取 8 MiB 并显示 30 条结果；受限时提示不完整。点结果跳到相应段落，不涉及 PDF 或持久全文索引（PV-A22）。
@@ -100,6 +105,8 @@ Android 单元测试与 debug APK 编译已在本机验证，产物位于 `clien
 ## 持续集成
 
 GitHub Actions 的 [Product CI](../.github/workflows/ci.yml) 在 `main` 的推送和拉取请求中并行运行服务端 Maven `verify`、Windows 与共享核心 Gradle 测试及分发构建、Android 单测/lint/应用与测试 APK 构建。CI 不连接设备、调用真实模型或部署；自动构建测试 APK 不等于通过设备验收。
+
+`main` 的推送或手动构建通过对应任务后，在该次运行的 Artifacts 区可下载 `reader-windows-development` 和 `reader-android-debug`，保留 7 天（PV-CI04）。Windows 解压后用 JDK 21 运行 `bin/windowsApp.bat gui`；Android 为 CI 调试签名，可能不能覆盖由本机或其他批次签名的 APK。为保留本机数据，不要为了安装 CI 版本而卸载已有应用。
 
 ## 一期后续验收门槛
 
