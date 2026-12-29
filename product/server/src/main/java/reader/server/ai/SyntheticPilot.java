@@ -8,7 +8,7 @@ import java.util.Objects;
 import java.util.UUID;
 
 final class SyntheticPilot {
-    private static final String MODEL = "gpt-5.4-mini-2026-03-17";
+    static final String MODEL = "gpt-5.4-mini-2026-03-17";
     private static final String INSTRUCTIONS = "Use only the supplied evidence. Return the answer and its supporting evidence IDs.";
     private static final String ANSWER_SCHEMA = """
             {"type":"object","properties":{"answer":{"type":"string"},

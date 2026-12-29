@@ -47,6 +47,8 @@ java -jar product/server/target/reader-server-0.1.0-SNAPSHOT.jar
 
 真实模型试点尚未放行：`SyntheticPilot` 是没有运行入口的内部组件，只构造固定合成预览。测试通过计数器和传输替身验证“确认 → 输入上限 → `SyntheticPilotBudget` 预占 → 发送 → 校验结构化输出与引用 ID”。试点与演示 API 隔离；尚无真实适配器、本地精确计数器或操作者授权入口。核验方式：`mvn -B -f product/server/pom.xml '-Dtest=SyntheticPilotTest,SyntheticPilotBudgetTest' test`。
 
+`PilotResponsesCodec` 离线验证现有候选的最小请求与完成响应，不配置 URL、不读取凭据、不联网；拒绝模型不一致、截断、拒答和非预期输出。执行 `mvn -B -f product/server/pom.xml '-Dtest=PilotResponsesCodecTest,SyntheticPilotTest' test`；结果不代表供应方已经互通。任何替代模型或网关按[开发决策 RD-05](../docs/开发追踪/01-产品开发决策记录.md#rd-05备选供应方是否纳入试点评审)评审，不自动替换或降级。
+
 V4 默认关闭。100 次 / USD 2 的累计硬上限按每次最大 token 用量和已核验价格预占；超时也保留额度，同一预览不重发。账本仅记录内部尝试 ID、金额和时间，不接收证据；不要手工启用、清空或用旧备份重置账本。专用项目的快照权限、实际定价和数据政策仍须核验。见[开发决策 RD-04](../docs/开发追踪/01-产品开发决策记录.md)。
 
 ### Windows 进度同步试点
