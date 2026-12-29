@@ -24,7 +24,7 @@ class SyntheticPilotTest {
     @Test
     void countsTheFullPreviewAndReservesBeforeSendingExactlyThatRequest() throws Exception {
         var request = preview.request();
-        assertThat(request.model()).isEqualTo("gpt-5.4-mini-2026-03-17");
+        assertThat(request.model()).isEqualTo("gpt-6-sol");
         assertThat(request.instructions()).isNotBlank();
         assertThat(request.answerSchema()).contains("citationRefs", "additionalProperties");
         assertThat(request.question()).isEqualTo("How many test lanterns were counted?");

@@ -27,7 +27,7 @@ class PilotResponsesCodecTest {
         var wire = mapper.readTree(codec.encode(preview.request()));
         assertThat(wire.properties()).extracting(Map.Entry::getKey).containsExactlyInAnyOrder(
                 "model", "instructions", "input", "max_output_tokens", "store", "background", "stream", "tools", "text");
-        assertThat(wire.path("model").asText()).isEqualTo("gpt-5.4-mini-2026-03-17");
+        assertThat(wire.path("model").asText()).isEqualTo("gpt-6-sol");
         assertThat(wire.path("instructions").asText()).isEqualTo(preview.request().instructions());
         var input = mapper.readTree(wire.path("input").asText());
         assertThat(input.properties()).extracting(Map.Entry::getKey).containsExactlyInAnyOrder("question", "evidence");
@@ -49,7 +49,7 @@ class PilotResponsesCodecTest {
     @Test
     void rejectsSwitchingTheModelOrEnablingStorage() {
         var sample = preview.request();
-        assertThatThrownBy(() -> codec.encode(new SyntheticPilot.Request("gpt-6-sol", sample.instructions(),
+        assertThatThrownBy(() -> codec.encode(new SyntheticPilot.Request("gpt-5.4-mini-2026-03-17", sample.instructions(),
                 sample.question(), sample.evidence(), sample.answerSchema(), 512, false, false, List.of())))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> codec.encode(new SyntheticPilot.Request(sample.model(), sample.instructions(),
@@ -70,7 +70,7 @@ class PilotResponsesCodecTest {
     void rejectsIncompleteWrongModelRefusalAndUnexpectedToolCalls() throws Exception {
         var reply = completed("{}");
         assertThat(codec.decode(mapper.writeValueAsBytes(reply.deepCopy().put("status", "incomplete")))).isNull();
-        assertThat(codec.decode(mapper.writeValueAsBytes(reply.deepCopy().put("model", "gpt-6-sol")))).isNull();
+        assertThat(codec.decode(mapper.writeValueAsBytes(reply.deepCopy().put("model", "gpt-5.4-mini-2026-03-17")))).isNull();
         var refusal = reply.deepCopy();
         ((ObjectNode) refusal.at("/output/1/content/0")).put("type", "refusal");
         assertThat(codec.decode(mapper.writeValueAsBytes(refusal))).isNull();
