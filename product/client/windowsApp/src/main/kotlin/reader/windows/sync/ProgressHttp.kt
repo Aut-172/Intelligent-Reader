@@ -40,7 +40,7 @@ internal class ProgressHttp(origin: URI, private val token: String, private val 
         val changes = response.path("changes")
         check(changes.isArray && changes.size() <= 100) { "SYNC_INVALID_RESPONSE" }
         val progress = changes.filter { it.path("entityType").asText() == "READING_PROGRESS" }.map { it.toProgress(checkpoint.revision) }
-        return ProgressBatch(checkpoint, progress)
+        return ProgressBatch(checkpoint, progress, changes.map { it.number("revision", 1) })
     }
 
     override fun push(id: String, body: String): Long {

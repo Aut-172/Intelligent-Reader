@@ -12,7 +12,9 @@ import java.util.UUID
 
 internal data class Checkpoint(val epoch: Long, val revision: Long, val cursor: String)
 internal data class RemoteProgress(val entityId: String, val revision: Long, val version: String?, val percent: Int?, val deleted: Boolean)
-internal data class ProgressBatch(val checkpoint: Checkpoint, val changes: List<RemoteProgress>)
+internal data class ProgressBatch(val checkpoint: Checkpoint, val changes: List<RemoteProgress>,
+                                  val revisions: List<Long> = changes.map { it.revision })
+internal data class RebaseResult(val epoch: Long, val observedCount: Int)
 internal data class OutboxItem(val id: String, val document: String, val version: String, val entity: String,
                                val status: String, val body: String, val error: String?, val confirmed: Long?)
 internal data class OutboxSummary(val id: String, val version: String, val status: String, val error: String?, val confirmed: Long?)
@@ -69,11 +71,36 @@ internal class ProgressSync(database: Path, private val scope: String, private v
         storage.write { database ->
             check(checkpoint(database) == previous) { "SYNC_CHECKPOINT_MOVED" }
             batch.changes.forEach { saveRemote(database, it) }
-            database.execute("""INSERT INTO progress_checkpoint(scope,epoch,server_revision,cursor) VALUES(?,?,?,?)
-                ON CONFLICT(scope) DO UPDATE SET epoch=excluded.epoch,server_revision=excluded.server_revision,cursor=excluded.cursor""",
-                scope, next.epoch, next.revision, next.cursor)
+            saveCheckpoint(database, next)
         }
         return batch
+    }
+
+    fun rebase(): RebaseResult {
+        val previous = storage.read { database ->
+            checkNoActiveOperations(database)
+            requireNotNull(checkpoint(database)) { "SYNC_PULL_FIRST" }
+        }
+        remote.validateSession()
+        val changes = mutableListOf<RemoteProgress>()
+        var lastRevision = 0L
+        var replay: Checkpoint? = null
+        repeat(MAX_REBASE_PAGES) {
+            val batch = remote.pull(replay?.cursor)
+            val next = batch.checkpoint
+            check(next.epoch > previous.epoch) { "SYNC_NEW_EPOCH_REQUIRED" }
+            check(next.revision >= (replay?.revision ?: previous.revision) &&
+                (replay == null || next.epoch == replay?.epoch)) { "SYNC_REPLAY_CHANGED" }
+            for (revision in batch.revisions) {
+                check(revision > 0 && revision - 1 == lastRevision && revision <= next.revision) { "SYNC_REPLAY_INCOMPLETE" }
+                lastRevision = revision
+            }
+            changes += batch.changes
+            if (lastRevision == next.revision) return applyRebase(previous, next, changes)
+            check(batch.revisions.isNotEmpty() && next.cursor != replay?.cursor) { "SYNC_REPLAY_INCOMPLETE" }
+            replay = next
+        }
+        error("SYNC_REPLAY_LIMIT")
     }
 
     fun push(id: String): OutboxSummary {
@@ -97,9 +124,12 @@ internal class ProgressSync(database: Path, private val scope: String, private v
                 summary(block(database, id, rejected.code))
             }
         }
-        val percent = mapper.readTree(pending.body).at("/operations/0/payload/progressPercent").intValue()
+        val sent = mapper.readTree(pending.body)
+        val percent = sent.at("/operations/0/payload/progressPercent").intValue()
         return storage.write { database ->
-            saveRemote(database, RemoteProgress(pending.entity, confirmed, pending.version, percent, false))
+            if (checkpoint(database)?.epoch == sent.path("syncEpoch").longValue()) {
+                saveRemote(database, RemoteProgress(pending.entity, confirmed, pending.version, percent, false))
+            }
             database.execute("""UPDATE progress_outbox SET status='ACKED',confirmed_revision=?,error_code=NULL
                 WHERE id=? AND scope=? AND status<>'ACKED'""", confirmed, id, scope)
             summary(find(database, id))
@@ -124,6 +154,35 @@ internal class ProgressSync(database: Path, private val scope: String, private v
     private fun checkpoint(database: Connection) = database.rows("SELECT epoch,server_revision,cursor FROM progress_checkpoint WHERE scope=?", scope) {
         Checkpoint(getLong(1), getLong(2), getString(3))
     }.singleOrNull()
+
+    private fun saveCheckpoint(database: Connection, checkpoint: Checkpoint) {
+        database.execute("""INSERT INTO progress_checkpoint(scope,epoch,server_revision,cursor) VALUES(?,?,?,?)
+            ON CONFLICT(scope) DO UPDATE SET epoch=excluded.epoch,server_revision=excluded.server_revision,cursor=excluded.cursor""",
+            scope, checkpoint.epoch, checkpoint.revision, checkpoint.cursor)
+    }
+
+    private fun applyRebase(previous: Checkpoint, next: Checkpoint, changes: List<RemoteProgress>): RebaseResult =
+        storage.write { database ->
+            check(checkpoint(database) == previous) { "SYNC_CHECKPOINT_MOVED" }
+            checkNoActiveOperations(database)
+            val rebuilt = changes.associateBy { it.entityId }
+            val deleted = database.rows("SELECT entity_id,revision FROM remote_progress WHERE scope=? AND deleted=1", scope) {
+                getString(1) to getLong(2)
+            }
+            check(deleted.all { (entity, revision) ->
+                rebuilt[entity]?.let { it.deleted && it.revision >= revision } == true
+            }) { "SYNC_REPLAY_MISSING_DELETION" }
+            database.execute("DELETE FROM remote_progress WHERE scope=?", scope)
+            changes.forEach { saveRemote(database, it) }
+            saveCheckpoint(database, next)
+            RebaseResult(next.epoch, rebuilt.size)
+        }
+
+    private fun checkNoActiveOperations(database: Connection) {
+        check(database.rows("SELECT 1 FROM progress_outbox WHERE scope=? AND status IN ('QUEUED','BLOCKED') LIMIT 1", scope) {
+            getInt(1)
+        }.isEmpty()) { "SYNC_REBASE_ACTIVE_OUTBOX" }
+    }
 
     private fun find(database: Connection, id: String) = requireNotNull(database.rows("$SELECT_OUTBOX WHERE scope=? AND id=?", scope, id,
         map = ::item).singleOrNull()) { "SYNC_OPERATION_NOT_FOUND" }
@@ -150,6 +209,7 @@ internal class ProgressSync(database: Path, private val scope: String, private v
 
     private companion object {
         const val REMOTE_PROGRESS_DELETED = "SYNC_REMOTE_PROGRESS_DELETED"
+        const val MAX_REBASE_PAGES = 100
         const val SELECT_OUTBOX = "SELECT id,document_id,version_hash,entity_id,status,body,error_code,confirmed_revision FROM progress_outbox"
         fun item(row: java.sql.ResultSet) = OutboxItem(row.getString(1), row.getString(2), row.getString(3), row.getString(4),
             row.getString(5), row.getString(6), row.getString(7), (row.getObject(8) as? Number)?.toLong())

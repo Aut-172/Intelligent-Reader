@@ -27,6 +27,7 @@ fun main(args: Array<String>) {
             |ask <document-id> <search-phrase> <question>  preview and confirm demo AI evidence
             |gui                          open the Windows desktop reader
             |sync pull|status            inspect remote progress without changing local reading positions
+            |sync rebase                 rebuild observed progress from a newer epoch after confirmation
             |sync queue <document-id> <expected-remote-revision> | sync push|discard <operation-id>
             |""".trimMargin())
         return

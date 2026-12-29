@@ -156,17 +156,125 @@ class ProgressSyncTest {
         assertEquals("Local note", library.notes(document.id).single().text)
     }
 
+    @Test fun rebasesThroughPagesIncludingNonProgressChangesAndKeepsLocalState() {
+        val library = LocalLibrary(database)
+        val document = library.import(root.resolve("doc.txt").apply { writeText("First\n\nSecond") })
+        assertTrue(library.processNext())
+        library.savePosition(document.id, document.version, 0)
+        library.saveNote(document.id, document.version, 0, "Local note")
+        val session = UUID.randomUUID()
+        val entity = progressEntity(document.version)
+        val requests = mutableListOf<String>()
+        var newEpoch = false
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/v1/") { exchange ->
+            val query = exchange.requestURI.rawQuery.orEmpty()
+            requests += "${exchange.requestMethod} ${exchange.requestURI}"
+            val body = when (exchange.requestURI.path) {
+                "/api/v1/session/current" -> """{"sessionId":"$session","deviceId":"$device"}"""
+                "/api/v1/sync/pull" -> when {
+                    !newEpoch -> """{"syncEpoch":1,"serverRevision":0,"nextCursor":"old","changes":[]}"""
+                    query == "limit=100" -> """{"syncEpoch":2,"serverRevision":3,"nextCursor":"note&1","changes":[
+                        {"revision":1,"entityType":"NOTE","payload":{"text":"discard this note"}}]}"""
+                    query.endsWith("cursor=note%261") -> """{"syncEpoch":2,"serverRevision":3,"nextCursor":"done","changes":[
+                        {"revision":2,"entityType":"READING_PROGRESS","entityId":"$entity","deleted":false,
+                         "payload":{"documentVersionHash":"${document.version}","progressPercent":80}},
+                        {"revision":3,"entityType":"READING_PROGRESS","entityId":"$entity","deleted":true}]}"""
+                    else -> """{"syncEpoch":2,"serverRevision":3,"nextCursor":"done","changes":[]}"""
+                }
+                else -> "{}"
+            }.encodeToByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val remote = ProgressHttp(URI("http://127.0.0.1:${server.address.port}"), "t".repeat(43), session, device)
+            val sync = ProgressSync(database, remote.scope, device, remote)
+            sync.pull()
+            val queued = sync.queue(document.id, 0)
+            newEpoch = true
+            val countBeforeRefusal = requests.size
+            assertEquals("SYNC_REBASE_ACTIVE_OUTBOX", assertFailsWith<IllegalStateException> { sync.rebase() }.message)
+            assertEquals(countBeforeRefusal, requests.size)
+            sync.discard(queued.id)
+
+            assertEquals(RebaseResult(2, 1), sync.rebase())
+            val restarted = ProgressSync(database, remote.scope, device, remote)
+            assertEquals(RemoteProgress(entity, 3, document.version, null, true), restarted.observed().single())
+            assertEquals("DISCARDED", restarted.outbox().single().status)
+            assertEquals(0, library.position(document.id)?.ordinal)
+            assertEquals("Local note", library.notes(document.id).single().text)
+            assertEquals(2L, restarted.pull().checkpoint.epoch)
+            assertTrue(requests.last().endsWith("cursor=done"))
+            assertTrue(requests.all { it.startsWith("GET ") })
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test fun failedReplayDoesNotReplaceTheOldCheckpointOrDeletion() {
+        val entity = UUID.randomUUID().toString()
+        val tombstone = RemoteProgress(entity, 2, null, null, true)
+        val previous = ProgressBatch(Checkpoint(5, 2, "old"), listOf(tombstone))
+        val remote = Stub().also { it.batch = previous }
+        val sync = ProgressSync(database, "gateway/session", device, remote)
+        sync.pull()
+
+        remote.onPull = { cursor ->
+            if (cursor == null) ProgressBatch(Checkpoint(6, 2, "page-one"), emptyList(), listOf(1))
+            else throw IOException("second page interrupted")
+        }
+        assertFailsWith<IOException> { sync.rebase() }
+        remote.onPull = { ProgressBatch(Checkpoint(6, 2, "gap"), listOf(tombstone)) }
+        assertEquals("SYNC_REPLAY_INCOMPLETE", assertFailsWith<IllegalStateException> { sync.rebase() }.message)
+        remote.onPull = { ProgressBatch(Checkpoint(6, 2, "bad-restore"), emptyList(), listOf(1, 2)) }
+        assertEquals("SYNC_REPLAY_MISSING_DELETION", assertFailsWith<IllegalStateException> { sync.rebase() }.message)
+        remote.onPull = { ProgressBatch(Checkpoint(5, 2, "old"), emptyList()) }
+        assertEquals("SYNC_NEW_EPOCH_REQUIRED", assertFailsWith<IllegalStateException> { sync.rebase() }.message)
+
+        assertEquals(listOf(tombstone), sync.observed())
+        remote.onPull = { cursor ->
+            assertEquals("old", cursor)
+            previous
+        }
+        assertEquals(previous, sync.pull())
+    }
+
+    @Test fun delayedOldEpochAcknowledgementDoesNotChangeTheRebuiltSnapshot() {
+        val library = LocalLibrary(database)
+        val document = library.import(root.resolve("doc.txt").apply { writeText("Only block") })
+        assertTrue(library.processNext())
+        library.savePosition(document.id, document.version, 0)
+        val remote = Stub()
+        val sync = ProgressSync(database, "gateway/session", device, remote)
+        sync.pull()
+        val queued = sync.queue(document.id, 0)
+        remote.beforePushResponse = {
+            sync.discard(queued.id)
+            remote.batch = ProgressBatch(Checkpoint(2, 1, "rebuilt"), emptyList(), listOf(1))
+            sync.rebase()
+        }
+
+        assertEquals("ACKED", sync.push(queued.id).status)
+        assertTrue(sync.observed().isEmpty())
+        assertEquals(2L, sync.pull().checkpoint.epoch)
+    }
+
     private class Stub : ProgressRemote {
         var batch = ProgressBatch(Checkpoint(1, 0, "first"), emptyList())
         var loseResponse = false
         var conflict = false
+        var onPull: ((String?) -> ProgressBatch)? = null
+        var beforePushResponse: () -> Unit = {}
         val requests = mutableListOf<Pair<String, String>>()
         override fun validateSession() = Unit
-        override fun pull(cursor: String?) = batch
+        override fun pull(cursor: String?) = onPull?.invoke(cursor) ?: batch
         override fun push(id: String, body: String): Long {
             requests += id to body
             if (loseResponse) throw IOException("lost response")
             if (conflict) throw SyncRejected("REVISION_CONFLICT", true)
+            beforePushResponse()
             return 1L
         }
     }

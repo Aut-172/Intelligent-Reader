@@ -14,6 +14,11 @@ internal fun runSync(args: Array<String>, path: Path) {
     fun need(size: Int) = require(args.size == size) { "INVALID_ARGUMENTS (see help)" }
     when (args.getOrNull(1)) {
         "pull" -> { need(2); println("Observed progress updates: ${sync.pull().changes.size}; local reading positions unchanged.") }
+        "rebase" -> {
+            need(2)
+            println("Rebuild the local remote-progress snapshot from a newer sync epoch? Local positions and notes stay unchanged. Type YES to proceed:")
+            if (readlnOrNull() == "YES") println(sync.rebase()) else println("SYNC_NOT_REBASED")
+        }
         "queue" -> { need(4); println(sync.queue(args[2], args[3].toLong())) }
         "push" -> {
             need(3)

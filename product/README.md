@@ -65,6 +65,8 @@ V4 默认关闭。100 次 / USD 2 的累计硬上限按每次最大 token 用量
 2. `sync queue <document-id> <expected-remote-revision>` 保存不变的操作 ID 和待发载荷。`sync push <operation-id>` 输入 `YES` 才发出；响应中断可用同一 ID 重试。出站业务载荷只含版本哈希与阅读百分比，不含原文、路径或笔记。
 3. `sync status` 查看 `QUEUED`/`ACKED`/`BLOCKED` 和远端快照。已拉取的远端删除标记会拒绝同一进度的新排队，已有待发操作在尝试发送时转为 `BLOCKED`（`SYNC_REMOTE_PROGRESS_DELETED`），不发请求、不删除本机阅读位置或笔记。出现修订冲突或重基要求时也不会自动改写本机进度；用 `sync discard <operation-id>` 可放弃本地待发项，但不能撤回服务端已接受的操作。自动重基、笔记同步、Android 同步和系统凭据存储尚未接入。
 
+4. 如果原会话仍有效且服务端推进了同步纪元，可运行 `sync rebase` 并输入 `YES`。须先处理全部 `QUEUED` / `BLOCKED` 项；不会自动丢弃或重发。最多拉取 100 页；断线、缺页、纪元再次变化或历史无法保全已知删除时保留旧快照。命令只读网关，不改本机阅读位置、笔记或历史队列（PV-W06）。
+
 ## Android 验证
 
 构建需要 JDK 21、Gradle、Android SDK Platform 35 和 Build Tools 35.0.0；本轮使用 Gradle 9.5.1。设置 `ANDROID_HOME` 或本地 `client/local.properties` 的 `sdk.dir`，然后运行：
