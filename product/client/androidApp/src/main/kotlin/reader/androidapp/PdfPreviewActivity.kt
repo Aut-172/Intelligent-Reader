@@ -100,7 +100,7 @@ class PdfPreviewActivity : Activity() {
         message.text = "正在本机渲染第 ${index + 1} 页…"
         worker.execute {
             val result = try {
-                Result.success(PdfPagePreview(contentResolver).render(uri, index))
+                Result.success(PdfPagePreview(this).render(uri, index))
             } catch (failure: Exception) {
                 Result.failure(failure)
             } catch (_: OutOfMemoryError) {

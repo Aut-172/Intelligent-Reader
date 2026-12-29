@@ -9,6 +9,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -75,19 +76,21 @@ class PdfPreviewDeviceTest {
                 document.close()
             }
             corrupt.writeText("not a PDF")
-            val renderer = PdfPagePreview(context.contentResolver)
+            val renderer = PdfPagePreview(context)
             val first = renderer.render(Uri.fromFile(file), 0)
             try {
                 assertEquals(2, first.pageCount)
                 assertEquals(0, first.index)
                 assertEquals(320, first.bitmap.width)
                 assertEquals(480, first.bitmap.height)
+                assertNotEquals("PDF rendering must use an isolated UID", context.applicationInfo.uid, first.rendererUid)
             } finally {
                 first.bitmap.recycle()
             }
             val second = renderer.render(Uri.fromFile(file), 1)
             try {
                 assertEquals(1, second.index)
+                assertNotEquals(context.applicationInfo.uid, second.rendererUid)
             } finally {
                 second.bitmap.recycle()
             }
