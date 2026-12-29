@@ -24,7 +24,7 @@ gradle -p product/client :shared:jvmTest :windowsApp:test :windowsApp:installDis
 gradle -p product/client :windowsApp:run --args='gui'
 ```
 
-分发包入口为 `product/client/windowsApp/build/install/windowsApp/bin/windowsApp.bat`；运行 `help` 查看 CLI。默认库为 `%LOCALAPPDATA%/IntelligentReader/reader.db`，可用 `READER_LOCAL_DB` 指向独立测试库。CLI `import` 后执行 `process`；也可在界面中导入或刷新时处理待执行任务。GUI 支持导入、阅读、检索和笔记；选中文档后点 `Export notes`，可将该文档的笔记保存为 UTF-8 Markdown，不覆盖已有文件。在正文点选目标段落，按 `Save position` 保存；再次打开同一文档后按 `Resume` 返回该段，旧版本位置不会用于定位。搜索后按 `Read document` 返回已选文档。版本更换和演示问答使用 CLI，CLI 原有位置与导出命令仍可用。
+分发包入口为 `product/client/windowsApp/build/install/windowsApp/bin/windowsApp.bat`；运行 `help` 查看 CLI。默认库为 `%LOCALAPPDATA%/IntelligentReader/reader.db`，可用 `READER_LOCAL_DB` 指向独立测试库。CLI `import` 后执行 `process`；也可在界面中导入或刷新时处理待执行任务。GUI 支持导入、阅读、检索和笔记；选中文档后点 `Export notes`，可将该文档的笔记保存为 UTF-8 Markdown，不覆盖已有文件。在正文点选目标段落，按 `Save position` 保存；再次打开同一文档后按 `Resume` 返回该段，旧版本位置不会用于定位。搜索默认在选中文档中进行；勾选 `All documents` 搜索全库，在结果中选一项跳转至原文段落。文档版本已变更时，需刷新并重新搜索（PV-W22）。版本更换和演示问答使用 CLI，CLI 原有位置与导出命令仍可用。
 
 Windows 演示问答的 SSE 等待超出 3 秒会关闭本地流并轮询最终结果；调用线程被中断时不继续轮询，也不自动发送取消请求（PV-W04）。服务端受理后 CLI 会立即显示查询 ID；如需停止服务端演示任务，在另一终端沿用相同网关和已授权会话，运行 `windowsApp.bat ask cancel <query-id>`。取消只发送查询 ID，不重发问题或摘录。返回 `cancelled` 才确认已取消；`completed` 表示答案已先完成，`failed` 表示任务已失败；`AI_CANCEL_UNCONFIRMED` 不表示已取消（PV-W07）。独立的本地检索不受影响。
 
