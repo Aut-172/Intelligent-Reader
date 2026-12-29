@@ -63,7 +63,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
         with:
           gradle-version: '9.5.1'
-      - run: sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Verify the runner Android SDK
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -z "$sdk_root" || ! -f "$sdk_root/platforms/android-35/android.jar" || ! -x "$sdk_root/build-tools/35.0.0/aapt2" ]]; then
+            echo '::error::The runner must provide Android Platform 35 and Build Tools 35.0.0.'
+            exit 1
+          fi
+          printf 'ANDROID_HOME=%s\n' "$sdk_root" >> "$GITHUB_ENV"
       - run: >-
           gradle -p product/client -Pandroid --no-daemon --console=plain
           '-Dorg.gradle.jvmargs=-Xmx1536m -XX:MaxMetaspaceSize=768m'
