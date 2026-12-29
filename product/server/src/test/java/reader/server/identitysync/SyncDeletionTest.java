@@ -80,6 +80,39 @@ class SyncDeletionTest {
     }
 
     @Test
+    void rollsBackDeletionWhenALaterOperationConflicts() {
+        UUID account = newAccount(jdbc);
+        UUID entity = UUID.randomUUID();
+        var writer = peer();
+        sync.push(account, writer.session(), writer.device(), "create-note", upsert(writer, entity, 0, 1));
+        var beforeDelete = sync.pull(account, writer.session(), null, 1);
+        var deletion = new SyncContract.Operation(UUID.randomUUID(), "SHORT_NOTE", entity, "DELETE", 1L, 1L,
+                1, null, Instant.now());
+        var conflictingEdit = upsert(writer, UUID.randomUUID(), 1, 1).operations().getFirst();
+        var mixed = new SyncContract.Push(writer.device(), 1L, 1L, List.of(deletion, conflictingEdit));
+
+        assertConflict("REVISION_CONFLICT", () -> sync.push(account, writer.session(), writer.device(),
+                "mixed-delete", mixed));
+
+        var unchanged = sync.pull(account, writer.session(), beforeDelete.nextCursor(), 1);
+        assertThat(unchanged.serverRevision()).isEqualTo(1);
+        assertThat(unchanged.changes()).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT deleted FROM identity_sync.sync_state WHERE account_id=? AND entity_id=?",
+                Boolean.class, account, entity)).isFalse();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM identity_sync.tombstone WHERE account_id=?",
+                Long.class, account)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM identity_sync.idempotency_result WHERE account_id=? AND operation_id=?",
+                Long.class, account, deletion.operationId())).isZero();
+
+        var corrected = new SyncContract.Push(writer.device(), 1L, 1L, List.of(deletion));
+        var accepted = sync.push(account, writer.session(), writer.device(), "mixed-delete", corrected);
+        assertThat(accepted.confirmedRevision()).isEqualTo(2);
+        assertThat(sync.push(account, writer.session(), writer.device(), "mixed-delete", corrected)).isEqualTo(accepted);
+        assertDeletion(sync.pull(account, writer.session(), beforeDelete.nextCursor(), 1), entity);
+        assertRetained(jdbc, account, entity);
+    }
+
+    @Test
     void oldEpochRequiresRebaseAndReplayStillDeliversTheDeletion() {
         UUID account = newAccount(jdbc);
         UUID entity = UUID.randomUUID();
