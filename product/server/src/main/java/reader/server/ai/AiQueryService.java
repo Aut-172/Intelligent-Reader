@@ -8,6 +8,8 @@ import java.security.MessageDigest;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Value;
@@ -28,6 +30,7 @@ public class AiQueryService {
     private final Clock clock = Clock.systemUTC();
     private final ThreadPoolExecutor executor = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(32), new ThreadPoolExecutor.AbortPolicy());
+    private final Map<UUID, FutureTask<Void>> tasks = new ConcurrentHashMap<>();
 
     public AiQueryService(AiResultRepository repository, ModelAdapter adapter, ObjectMapper mapper,
                           @Value("${reader.ai.demo-enabled:false}") boolean demoEnabled) {
@@ -49,7 +52,7 @@ public class AiQueryService {
 
     @PreDestroy
     public void stop() {
-        executor.shutdownNow();
+        executor.shutdownNow().forEach(task -> ((FutureTask<?>) task).cancel(false));
     }
 
     public AiResultRepository.QueryRow create(String account, String key, EvidenceValidator.ValidatedQuery request) {
@@ -60,12 +63,25 @@ public class AiQueryService {
         }
         UUID id = UUID.randomUUID();
         Instant expiry = clock.instant().plusSeconds(3600);
-        boolean inserted = repository.insert(id, account, key, request.clientRequestId(),
-                request.requestDigest(), expiry);
-        AiResultRepository.QueryRow row = inserted
-                ? new AiResultRepository.QueryRow(id, account, request.clientRequestId(),
-                        request.requestDigest(), "pending", null, null, 1, expiry)
-                : repository.byKey(account, key);
+        var task = new FutureTask<Void>(() -> generate(id, request), null) {
+            @Override
+            protected void done() {
+                tasks.remove(id, this);
+            }
+        };
+        tasks.put(id, task);
+        try {
+            if (repository.insert(id, account, key, request.clientRequestId(), request.requestDigest(), expiry)) {
+                enqueue(id, task);
+                return new AiResultRepository.QueryRow(id, account, request.clientRequestId(),
+                        request.requestDigest(), "pending", null, null, 1, expiry);
+            }
+        } catch (RuntimeException exception) {
+            task.cancel(false);
+            throw exception;
+        }
+        task.cancel(false);
+        AiResultRepository.QueryRow row = repository.byKey(account, key);
         if (row == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "RESULT_UNAVAILABLE");
         if (!row.expiresAt().isAfter(clock.instant())) {
             throw new ResponseStatusException(HttpStatus.GONE, "RESULT_EXPIRED");
@@ -74,14 +90,18 @@ public class AiQueryService {
                 || !MessageDigest.isEqual(row.requestDigest(), request.requestDigest())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT");
         }
-        if (inserted) {
-            try {
-                executor.execute(() -> generate(id, request));
-            } catch (java.util.concurrent.RejectedExecutionException exception) {
-                repository.fail(id, "CAPACITY_EXCEEDED");
-            }
-        }
         return row;
+    }
+
+    private void enqueue(UUID id, FutureTask<Void> task) {
+        if (task.isCancelled()) return;
+        try {
+            executor.execute(task);
+            if (task.isCancelled()) executor.remove(task);
+        } catch (java.util.concurrent.RejectedExecutionException exception) {
+            task.cancel(false);
+            repository.fail(id, "CAPACITY_EXCEEDED");
+        }
     }
 
     private void generate(UUID id, EvidenceValidator.ValidatedQuery request) {
@@ -124,6 +144,13 @@ public class AiQueryService {
         AiResultRepository.QueryRow before = get(account, id);
         repository.cancel(account, id);
         AiResultRepository.QueryRow after = get(account, id);
+        if ("cancelled".equals(after.status())) {
+            FutureTask<Void> task = tasks.get(id);
+            if (task != null) {
+                task.cancel(true);
+                executor.remove(task);
+            }
+        }
         return Map.of("queryId", id, "status", after.status(),
                 "cancelRequested", "cancelled".equals(after.status()),
                 "finalAlreadyAvailable", "completed".equals(before.status()) || "completed".equals(after.status()));

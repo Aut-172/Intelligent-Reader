@@ -45,6 +45,7 @@ java -jar product/server/target/reader-server-0.1.0-SNAPSHOT.jar
 - 登录：`POST /api/v1/session/login`，JSON 字段 `loginName`、`password`、`deviceId`（UUID）、`clientVersion`；不要把真实口令或令牌放到 Git 或终端历史。`GET /api/v1/session/current` 返回当前授权的会话与设备 ID。服务端同步载荷只允许结构化进度、受限短笔记和删除，详见 `server/src/main/java/reader/server/identitysync/package-info.java`；Windows 客户端当前仅同步进度。
 - AI 演示默认关闭。仅在本地联调时配置服务端 `READER_AI_DEMO_ENABLED=true`，客户端 `READER_ALLOW_DEMO_AI=true`、`READER_ACCESS_TOKEN` 和可选 `READER_GATEWAY_URL`。完成本地索引后运行 `windowsApp.bat ask <document-id> <search-phrase> <question>`，核对预览后输入 `YES` 才发送一个短片段。默认是环回 HTTP，非环回必须 HTTPS；客户端不跟随重定向。演示适配器不调用外部模型。
 - `POST /api/v1/ai/queries` 创建请求；`GET /api/v1/ai/queries/{queryId}/events` 提供状态事件；`GET /api/v1/ai/queries/{queryId}` 返回固化结果，`POST …/{queryId}/cancel` 用于取消。不将事件当作最终答案。演示不持久化问题或原证据，服务重启后明确失败而不是重新外发。
+- 演示服务取消先固化终态，再移除排队任务或尝试中断运行线程。适配器即使迟到返回，答案也不会覆盖 `cancelled`；已完成答案保持不变。此验证不表示真实供应商已停止生成或计费（PV-S09）。
 - `READER_AUDIT_RETENTION_DAYS=0`（默认）不启用审计清理。只有确认保留策略后才设正值；它不决定同步 tombstone 的期限。
 
 真实模型试点尚未放行：`SyntheticPilot` 是没有运行入口的内部组件，只构造固定合成预览。测试通过计数器和传输替身验证“确认 → 输入上限 → `SyntheticPilotBudget` 预占 → 发送 → 校验结构化输出与引用 ID”。试点与演示 API 隔离；没有实际网络客户端接入、本地精确计数器或操作者授权入口。核验方式：`mvn -B -f product/server/pom.xml '-Dtest=SyntheticPilotTest,SyntheticPilotBudgetTest' test`。

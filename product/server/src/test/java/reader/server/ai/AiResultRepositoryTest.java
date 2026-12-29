@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -15,8 +16,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
@@ -88,6 +93,69 @@ class AiResultRepositoryTest {
         repository.recoverInterrupted();
         assertEquals("INTERRUPTED", repository.get("account-a", failed).errorClass());
         assertEquals("cancelled", repository.get("account-a", cancelled).status());
+    }
+
+    @Test
+    void cancellationFreesTheQueueAndSignalsRunningGenerationWithoutStoringALateAnswer() throws Exception {
+        String account = "cancel-" + UUID.randomUUID();
+        var started = new CountDownLatch(2);
+        var hold = new CountDownLatch(1);
+        var interrupted = new CountDownLatch(1);
+        var replacementStarted = new CountDownLatch(1);
+        var cancelledPendingRan = new AtomicBoolean();
+        ModelAdapter adapter = request -> {
+            if (request.question().startsWith("running")) {
+                started.countDown();
+                try {
+                    hold.await();
+                } catch (InterruptedException exception) {
+                    interrupted.countDown();
+                    Thread.currentThread().interrupt();
+                }
+            }
+            if (request.question().equals("cancel-pending")) cancelledPendingRan.set(true);
+            if (request.question().equals("replacement")) replacementStarted.countDown();
+            return Map.of("answer", "synthetic late answer");
+        };
+        var mapper = new ObjectMapper();
+        var service = new AiQueryService(repository, adapter, mapper, true);
+        var controller = new AiQueryController(service, new EvidenceValidator(), mapper);
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new AiErrors()).build();
+        try {
+            UUID running = submit(service, account, "running-one");
+            submit(service, account, "running-two");
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            UUID queued = submit(service, account, "cancel-pending");
+            for (int index = 1; index < 32; index++) submit(service, account, "pending-" + index);
+            UUID overflow = submit(service, account, "overflow");
+            assertEquals("CAPACITY_EXCEEDED", repository.get(account, overflow).errorClass());
+
+            String queuedUrl = "/api/v1/ai/queries/" + queued + "/cancel";
+            mvc.perform(post(queuedUrl).principal(() -> "unrelated-account").header("Idempotency-Key", "cancel"))
+                    .andExpect(status().isNotFound());
+            mvc.perform(post(queuedUrl).principal(() -> account).header("Idempotency-Key", "cancel"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("cancelled"));
+            UUID replacement = submit(service, account, "replacement");
+            assertEquals("pending", repository.get(account, replacement).status());
+
+            String runningUrl = "/api/v1/ai/queries/" + running;
+            mvc.perform(post(runningUrl + "/cancel").principal(() -> account).header("Idempotency-Key", "cancel"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.cancelRequested").value(true));
+            assertTrue(interrupted.await(5, TimeUnit.SECONDS));
+            assertTrue(replacementStarted.await(10, TimeUnit.SECONDS));
+            assertFalse(cancelledPendingRan.get());
+            mvc.perform(get(runningUrl).principal(() -> account)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("cancelled")).andExpect(jsonPath("$.answerSchema").doesNotExist());
+            assertNull(repository.get(account, running).answerJson());
+        } finally {
+            hold.countDown();
+            controller.stop();
+            service.stop();
+        }
+    }
+
+    private static UUID submit(AiQueryService service, String account, String name) {
+        return service.create(account, name, new EvidenceValidator.ValidatedQuery(name, name, Set.of("ev-1"), new byte[32])).id();
     }
 
     @Test
