@@ -28,7 +28,7 @@ data class LocalDocument(
 data class LocalNote(val ordinal: Int, val body: String)
 class UserFacingFailure(message: String) : IOException(message)
 
-class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "library.db", null, 1) {
+class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "library.db", null, 2) {
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
     }
@@ -36,10 +36,12 @@ class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "li
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE documents (id TEXT PRIMARY KEY, title TEXT NOT NULL, markdown INTEGER NOT NULL, fingerprint TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE notes (id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id), ordinal INTEGER NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
+        db.execSQL(READING_POSITIONS_SCHEMA)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        throw IllegalStateException("Unsupported library schema: $oldVersion -> $newVersion")
+        check(oldVersion == 1 && newVersion == 2) { "Unsupported library schema: $oldVersion -> $newVersion" }
+        db.execSQL(READING_POSITIONS_SCHEMA)
     }
 
     fun import(uri: Uri): LocalDocument {
@@ -127,6 +129,20 @@ class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "li
         }
     }
 
+    fun readingPosition(document: LocalDocument): Int? = readableDatabase.rawQuery(
+        "SELECT ordinal FROM reading_positions WHERE document_id = ? AND fingerprint = ?",
+        arrayOf(document.id, document.fingerprint),
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else null }
+
+    fun saveReadingPosition(document: LocalDocument, ordinal: Int) {
+        val values = ContentValues().apply {
+            put("document_id", document.id)
+            put("fingerprint", document.fingerprint)
+            put("ordinal", ordinal)
+        }
+        check(writableDatabase.replaceOrThrow("reading_positions", null, values) != -1L)
+    }
+
     fun addNote(document: LocalDocument, ordinal: Int, body: String) {
         val text = body.trim()
         require(text.isNotEmpty() && text.length <= 4000) { "笔记须为 1–4000 字" }
@@ -140,5 +156,12 @@ class LocalLibrary(private val context: Context) : SQLiteOpenHelper(context, "li
         writableDatabase.insertOrThrow("notes", null, values)
     }
 
-    companion object { private const val MAX_BYTES = 10 * 1024 * 1024 }
+    companion object {
+        private const val MAX_BYTES = 10 * 1024 * 1024
+        private const val READING_POSITIONS_SCHEMA = """CREATE TABLE reading_positions (
+            document_id TEXT NOT NULL PRIMARY KEY REFERENCES documents(id),
+            fingerprint TEXT NOT NULL,
+            ordinal INTEGER NOT NULL CHECK (ordinal >= 0)
+        )"""
+    }
 }

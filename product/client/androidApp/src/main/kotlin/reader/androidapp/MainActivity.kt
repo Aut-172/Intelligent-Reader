@@ -111,7 +111,7 @@ class MainActivity : Activity() {
 
     private fun open(document: LocalDocument) {
         status.text = "正在打开 ${document.title}…"
-        perform({ library.blocks(document) to library.notes(document) }) { result ->
+        perform({ Triple(library.blocks(document), library.notes(document), library.readingPosition(document)) }) { result ->
             current = document
             blocks = result.first
             notes = result.second
@@ -121,7 +121,9 @@ class MainActivity : Activity() {
             noteList.removeAllViews()
             hits.removeAllViews()
             query.text.clear()
-            showPage(0)
+            val position = restoreBlockIndex(blocks, result.third)
+            showPage((position ?: 0) / PAGE_SIZE)
+            if (position != null) select(blocks[position])
             status.text = "已打开；共 ${blocks.size} 段"
         }
     }
@@ -137,8 +139,14 @@ class MainActivity : Activity() {
         pages.removeAllViews()
         blocks.subList(page * PAGE_SIZE, minOf((page + 1) * PAGE_SIZE, blocks.size)).forEach { block ->
             val preview = listOfNotNull(block.heading, block.text.replace('\n', ' ').take(80)).joinToString(" · ")
-            pages.addView(button("${block.ordinal} · $preview") { select(block) })
+            pages.addView(button("${block.ordinal} · $preview") { read(block) })
         }
+    }
+
+    private fun read(block: TextBlock) {
+        val document = current ?: return
+        select(block)
+        perform({ library.saveReadingPosition(document, block.ordinal) }) { }
     }
 
     private fun select(block: TextBlock) {
@@ -167,7 +175,7 @@ class MainActivity : Activity() {
                     val index = blocks.indexOfFirst { it.ordinal == hit.ordinal }
                     if (index >= 0) {
                         showPage(index / PAGE_SIZE)
-                        select(blocks[index])
+                        read(blocks[index])
                     }
                 })
             }
@@ -236,3 +244,6 @@ class MainActivity : Activity() {
         private const val DISPLAY_LIMIT = 12_000
     }
 }
+
+internal fun restoreBlockIndex(blocks: List<TextBlock>, savedOrdinal: Int?): Int? =
+    savedOrdinal?.let { ordinal -> blocks.indexOfFirst { it.ordinal == ordinal }.takeIf { it >= 0 } }
