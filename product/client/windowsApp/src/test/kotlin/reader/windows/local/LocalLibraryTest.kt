@@ -41,6 +41,7 @@ class LocalLibraryTest {
         assertEquals(note.copy(stale = true), library.notes(first.id).single())
         assertEquals(Position(first.version, 0, true), library.position(first.id))
         assertFailsWith<IllegalArgumentException> { library.saveNote(first.id, first.version, 0, "Stale") }
+        assertFailsWith<IllegalArgumentException> { library.savePosition(first.id, first.version, 0) }
         assertTrue(library.processNext())
         assertEquals(second.version, library.search("new version").single().version)
     }

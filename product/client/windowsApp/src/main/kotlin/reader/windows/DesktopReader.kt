@@ -1,10 +1,14 @@
 package reader.windows
 
+import reader.windows.local.Block
 import reader.windows.local.Document
 import reader.windows.local.LocalLibrary
+import reader.windows.local.Note
+import reader.windows.local.Position
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.GridLayout
 import javax.swing.JButton
 import javax.swing.JFileChooser
 import javax.swing.JFrame
@@ -31,14 +35,23 @@ private class DesktopReader {
     private val buttons = mutableListOf<JButton>()
     private var documents = emptyList<Document>()
     private var loading = false
+    private var displayedDocument: Document? = null
+    private var displayedContent: ReaderContent? = null
+    private var readerRequest = 0
+    private lateinit var savePositionButton: JButton
+    private lateinit var resumeButton: JButton
 
     fun show() {
-        val bar = JPanel(FlowLayout(FlowLayout.LEADING))
-        fun button(label: String, action: () -> Unit) {
+        val bar = JPanel(GridLayout(2, 1))
+        val navigation = JPanel(FlowLayout(FlowLayout.LEADING))
+        val actions = JPanel(FlowLayout(FlowLayout.LEADING))
+        bar.add(navigation)
+        bar.add(actions)
+        fun button(label: String, panel: JPanel = navigation, action: () -> Unit) {
             val control = JButton(label)
             control.addActionListener { action() }
             buttons += control
-            bar.add(control)
+            panel.add(control)
         }
         button("Import") {
             val picker = JFileChooser()
@@ -52,21 +65,50 @@ private class DesktopReader {
             }
         }
         button("Refresh") { refresh() }
-        bar.add(query)
+        button("Read document") { selected()?.let(::read) }
+        navigation.add(query)
         button("Search") {
             val phrase = query.text
-            val scope = selected()?.id
-            load { library -> library.search(phrase, scope) }.then { hits ->
-                content.text = hits.joinToString("\n\n") { hit -> "[${hit.block.ordinal}] ${hit.block.text}" }.ifEmpty { "No matching text." }
+            val document = selected()
+            clearReader("Searching…")
+            val request = readerRequest
+            load { library -> library.search(phrase, document?.id) }.then { hits ->
+                if (readerRequest == request && selected() == document) {
+                    content.text = hits.joinToString("\n\n") { hit -> "[${hit.block.ordinal}] ${hit.block.text}" }.ifEmpty { "No matching text." }
+                }
             }
         }
-        button("Add note") addNote@{
+        savePositionButton = JButton("Save position").also { control ->
+            buttons += control
+            actions.add(control)
+            control.addActionListener {
+                val document = displayedDocument ?: return@addActionListener
+                val ordinal = displayedContent?.ordinalAt(content.caretPosition) ?: run {
+                    status.text = "Click a document block before saving a position."
+                    return@addActionListener
+                }
+                load { library -> library.savePosition(document.id, document.version, ordinal) }.then {
+                    if (selected() == document && displayedDocument == document) {
+                        displayedContent = displayedContent?.copy(position = Position(document.version, ordinal, false))
+                        status.text = "Saved block $ordinal."
+                    }
+                }
+            }
+        }
+        resumeButton = JButton("Resume").also { control ->
+            buttons += control
+            actions.add(control)
+            control.addActionListener {
+                displayedContent?.resumeOffset(displayedDocument?.version)?.let { content.caretPosition = it }
+            }
+        }
+        button("Add note", actions) addNote@{
             val document = selected() ?: return@addNote
             val ordinal = JOptionPane.showInputDialog(window, "Block number:")?.toIntOrNull() ?: return@addNote
             val text = JOptionPane.showInputDialog(window, "Reading note:") ?: return@addNote
             load { library -> library.saveNote(document.id, document.version, ordinal, text) }.then { read(document) }
         }
-        button("Export notes") exportNotes@{
+        button("Export notes", actions) exportNotes@{
             val document = selected() ?: return@exportNotes
             val picker = JFileChooser().apply {
                 dialogTitle = "Export notes for ${document.title}"
@@ -79,7 +121,13 @@ private class DesktopReader {
                 }
             }
         }
-        list.addListSelectionListener { event -> if (!event.valueIsAdjusting && !loading) selected()?.let(::read) }
+        list.addListSelectionListener { event ->
+            if (!event.valueIsAdjusting) {
+                clearReader("Select a document to read.")
+                if (!loading) selected()?.let(::read)
+            }
+        }
+        updateReaderActions()
         window.defaultCloseOperation = JFrame.DISPOSE_ON_CLOSE
         window.contentPane.add(bar, BorderLayout.NORTH)
         window.contentPane.add(JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JScrollPane(list), JScrollPane(content)).apply {
@@ -95,18 +143,49 @@ private class DesktopReader {
 
     private fun selected() = documents.getOrNull(list.selectedIndex)
 
-    private fun read(document: Document) = load { library ->
-        val notes = library.notes(document.id)
-        buildString {
-            appendLine("${document.title} — ${document.status}${document.degradation?.let { " ($it)" }.orEmpty()}")
-            for (block in library.blocks(document.id)) {
-                appendLine("\n[${block.ordinal}] ${block.page?.let { "Page $it" } ?: block.heading.orEmpty()}")
-                appendLine(block.text)
+    private fun read(document: Document) {
+        clearReader("Loading document…")
+        val request = readerRequest
+        load { library ->
+            fun verifyVersion() {
+                require(library.documents().any { it.id == document.id && it.version == document.version }) {
+                    "DOCUMENT_VERSION_CHANGED_REFRESH"
+                }
             }
-            if (notes.isNotEmpty()) appendLine("\nNotes")
-            notes.forEach { appendLine("[${it.ordinal}${if (it.stale) ", stale" else ""}] ${it.text}") }
+            verifyVersion()
+            val blocks = library.blocks(document.id)
+            val notes = library.notes(document.id)
+            val position = library.position(document.id)
+            verifyVersion()
+            renderReaderContent(document, blocks, notes, position)
+        }.then { rendered ->
+            if (readerRequest == request && selected() == document) {
+                displayedDocument = document
+                displayedContent = rendered
+                content.text = rendered.text
+                content.caretPosition = 0
+                status.text = when {
+                    rendered.position?.let { it.stale || it.version != document.version } == true ->
+                        "Saved block ${rendered.position?.ordinal} belongs to an older version."
+                    rendered.resumeOffset(document.version) != null -> "Saved block ${rendered.position?.ordinal}; select Resume to return."
+                    else -> "Local workspace"
+                }
+            }
         }
-    }.then { content.text = it; content.caretPosition = 0 }
+    }
+
+    private fun clearReader(message: String) {
+        readerRequest++
+        displayedDocument = null
+        displayedContent = null
+        content.text = message
+        if (::savePositionButton.isInitialized) updateReaderActions()
+    }
+
+    private fun updateReaderActions() {
+        savePositionButton.isEnabled = !loading && displayedContent?.anchors?.isNotEmpty() == true
+        resumeButton.isEnabled = !loading && displayedContent?.resumeOffset(displayedDocument?.version) != null
+    }
 
     private fun refresh() = load { library ->
         while (library.processNext()) Unit
@@ -118,7 +197,7 @@ private class DesktopReader {
         documents = results
         list.setListData(results.map { "${it.title} (${it.status})" }.toTypedArray())
         val index = results.indexOfFirst { it.id == previous }.takeIf { it >= 0 } ?: 0
-        if (results.isNotEmpty()) list.selectedIndex = index else content.text = "Import a TXT, Markdown, or PDF file to start."
+        if (results.isNotEmpty()) list.selectedIndex = index else clearReader("Import a TXT, Markdown, or PDF file to start.")
     }
 
     private fun <T> load(operation: (LocalLibrary) -> T) = Pending(operation)
@@ -142,8 +221,35 @@ private class DesktopReader {
                     }.onFailure {
                         status.text = (it.cause as? IllegalArgumentException)?.message ?: "Local operation failed."
                     }
+                    updateReaderActions()
                 }
             }.execute()
         }
     }
+}
+
+internal data class BlockAnchor(val ordinal: Int, val start: Int, val end: Int)
+
+internal data class ReaderContent(val text: String, val anchors: List<BlockAnchor>, val position: Position?) {
+    fun ordinalAt(offset: Int): Int? = anchors.firstOrNull { offset >= it.start && offset < it.end }?.ordinal
+
+    fun resumeOffset(version: String?): Int? = position?.takeIf { !it.stale && it.version == version }
+        ?.let { saved -> anchors.firstOrNull { it.ordinal == saved.ordinal }?.start }
+}
+
+internal fun renderReaderContent(document: Document, blocks: List<Block>, notes: List<Note>, position: Position?): ReaderContent {
+    val anchors = mutableListOf<BlockAnchor>()
+    val text = buildString {
+        appendLine("${document.title} — ${document.status}${document.degradation?.let { " ($it)" }.orEmpty()}")
+        for (block in blocks) {
+            appendLine()
+            val start = length
+            appendLine("[${block.ordinal}] ${block.page?.let { "Page $it" } ?: block.heading.orEmpty()}")
+            appendLine(block.text)
+            anchors += BlockAnchor(block.ordinal, start, length)
+        }
+        if (notes.isNotEmpty()) appendLine("\nNotes")
+        notes.forEach { appendLine("[${it.ordinal}${if (it.stale) ", stale" else ""}] ${it.text}") }
+    }
+    return ReaderContent(text, anchors, position)
 }
