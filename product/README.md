@@ -45,7 +45,9 @@ java -jar product/server/target/reader-server-0.1.0-SNAPSHOT.jar
 - `POST /api/v1/ai/queries` 创建请求；`GET /api/v1/ai/queries/{queryId}/events` 提供状态事件；`GET /api/v1/ai/queries/{queryId}` 返回固化结果，`POST …/{queryId}/cancel` 用于取消。不将事件当作最终答案。演示不持久化问题或原证据，服务重启后明确失败而不是重新外发。
 - `READER_AUDIT_RETENTION_DAYS=0`（默认）不启用审计清理。只有确认保留策略后才设正值；它不决定同步 tombstone 的期限。
 
-真实模型试点目前只有额度组件：V4 默认关闭，`SyntheticPilotBudgetTest` 使用临时数据库验证 `SyntheticPilotBudget`。100 次 / USD 2 的累计硬上限基于每次最大 token 用量和已核验价格预占；保留已提交的额度，不因上层任务失败而退回。账本仅记录内部尝试 ID、金额和时间，不接收证据，也未连到 AI 接口或供应方。不要在应用数据库中手工启用、清空或用旧备份重置账本。专用项目、实际定价/数据政策、真实适配器与端到端拦截仍须验收，仅允许合成样本。见[开发决策 RD-04](../docs/开发追踪/01-产品开发决策记录.md)。
+真实模型试点尚未放行：`SyntheticPilot` 是没有运行入口的内部组件，只构造固定合成预览。测试通过计数器和传输替身验证“确认 → 输入上限 → `SyntheticPilotBudget` 预占 → 发送 → 校验结构化输出与引用 ID”。试点与演示 API 隔离；尚无真实适配器、本地精确计数器或操作者授权入口。核验方式：`mvn -B -f product/server/pom.xml '-Dtest=SyntheticPilotTest,SyntheticPilotBudgetTest' test`。
+
+V4 默认关闭。100 次 / USD 2 的累计硬上限按每次最大 token 用量和已核验价格预占；超时也保留额度，同一预览不重发。账本仅记录内部尝试 ID、金额和时间，不接收证据；不要手工启用、清空或用旧备份重置账本。专用项目的快照权限、实际定价和数据政策仍须核验。见[开发决策 RD-04](../docs/开发追踪/01-产品开发决策记录.md)。
 
 ### Windows 进度同步试点
 

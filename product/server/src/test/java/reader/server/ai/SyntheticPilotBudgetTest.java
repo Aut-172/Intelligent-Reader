@@ -6,11 +6,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.SocketTimeoutException;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -112,6 +114,23 @@ class SyntheticPilotBudgetTest {
         enableWithRates(Long.MAX_VALUE, Long.MAX_VALUE);
         assertThat(budget.reserve(UUID.randomUUID())).isFalse();
         assertThat(reservations()).isEmpty();
+    }
+
+    @Test
+    void keepsTheCommittedReservationWhenTransportTimesOutAndDoesNotSendThatPreviewAgain() {
+        enableWithRates(750_000, 4_500_000);
+        var sends = new AtomicInteger();
+        var pilot = new SyntheticPilot(budget, request -> 512, request -> {
+            assertThat(reservations()).containsExactly(5376L);
+            sends.incrementAndGet();
+            throw new SocketTimeoutException("simulated timeout");
+        });
+        var preview = pilot.preview(SyntheticPilot.Sample.LANTERN_TEST);
+
+        assertThat(pilot.run(preview, preview.attemptId()).status()).isEqualTo(SyntheticPilot.Status.MODEL_UNAVAILABLE);
+        assertThat(pilot.run(preview, preview.attemptId()).status()).isEqualTo(SyntheticPilot.Status.BUDGET_BLOCKED);
+        assertThat(sends.get()).isEqualTo(1);
+        assertThat(reservations()).containsExactly(5376L);
     }
 
     private void enableWithRates(long input, long output) {
