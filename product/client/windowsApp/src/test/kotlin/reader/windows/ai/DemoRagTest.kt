@@ -26,6 +26,13 @@ import kotlin.test.assertTrue
 class DemoRagTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun desktopGatewayRejectsNonLoopbackBeforeSending() {
+        val failure = assertFailsWith<IllegalArgumentException> {
+            Gateway(URI.create("https://example.invalid"), "x".repeat(43), loopbackOnly = true)
+        }
+        assertEquals("DEMO_DESKTOP_GATEWAY_MUST_BE_LOOPBACK", failure.message)
+    }
+
     @Test fun deniesBeforeNetworkAndVerifiesAfterStreamFailure() {
         val mapper = ObjectMapper()
         val calls = AtomicInteger()
@@ -65,9 +72,18 @@ class DemoRagTest {
         }
         stub.start()
         try {
-            val rag = DemoRag(library, Gateway(URI.create("http://127.0.0.1:${stub.address.port}"), "x".repeat(43)))
+            val rag = DemoRag(library, Gateway(URI.create("http://127.0.0.1:${stub.address.port}"), "x".repeat(43), loopbackOnly = true))
             assertNull(rag.ask(document.id, "evidence", "What is this?") { false })
             assertEquals(0, calls.get())
+            assertEquals("EVIDENCE_CHANGED_BEFORE_SEND", assertFailsWith<IllegalStateException> {
+                rag.ask(document.id, "evidence", "What is this?") {
+                    source.writeText("A replacement while confirming.")
+                    library.import(source, document.id)
+                    true
+                }
+            }.message)
+            assertEquals(0, calls.get())
+            library.import(source.apply { writeText("A private document showing the local evidence workflow.") }, document.id)
             val answer = rag.ask(document.id, "evidence", "What is this?") { true }!!
             assertEquals(3, calls.get())
             assertEquals(listOf(CitationStatus.VERIFIED, CitationStatus.INVALID), answer.citations.map { it.status })

@@ -124,10 +124,10 @@ private fun runCommand(args: Array<String>) {
     }
 }
 
-private fun demoGateway(): Gateway {
+internal fun demoGateway(loopbackOnly: Boolean = false): Gateway {
     require(System.getenv("READER_ALLOW_DEMO_AI") == "true") { "DEMO_AI_DISABLED" }
     return Gateway(URI.create(System.getenv("READER_GATEWAY_URL") ?: "http://127.0.0.1:8080"),
-        requireNotNull(System.getenv("READER_ACCESS_TOKEN")) { "ACCESS_TOKEN_REQUIRED" })
+        requireNotNull(System.getenv("READER_ACCESS_TOKEN")) { "ACCESS_TOKEN_REQUIRED" }, loopbackOnly)
 }
 
 internal fun databasePath(): Path = System.getenv("READER_LOCAL_DB")?.takeIf { it.isNotBlank() }?.let { Path.of(it) }

@@ -63,16 +63,19 @@ internal class DemoRag(private val library: LocalLibrary, private val gateway: G
     }
 }
 
-internal class Gateway(server: URI, private val token: String) {
+internal class Gateway(server: URI, private val token: String, loopbackOnly: Boolean = false) {
     private val mapper = ObjectMapper()
-    private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NEVER).build()
+    private val client: HttpClient
     private val endpoint: URI
 
     init {
+        require(!loopbackOnly || server.scheme == "http" && server.host == "127.0.0.1") { "DEMO_DESKTOP_GATEWAY_MUST_BE_LOOPBACK" }
         require(server.host != null && (server.scheme == "https" || server.scheme == "http" && server.host == "127.0.0.1") &&
             server.userInfo == null && server.fragment == null && server.query == null && server.path in setOf("", "/")) { "INVALID_GATEWAY_ORIGIN" }
         require(token.matches(Regex("[A-Za-z0-9_-]{43}"))) { "INVALID_ACCESS_TOKEN" }
         endpoint = server.resolve("/api/v1/ai/queries")
+        client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NEVER)
+            .apply { if (loopbackOnly) proxy(HttpClient.Builder.NO_PROXY) }.build()
     }
 
     fun answer(question: String, evidence: Evidence, onAccepted: (String) -> Unit = {}): JsonNode {

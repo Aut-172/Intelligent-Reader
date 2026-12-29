@@ -1,5 +1,6 @@
 package reader.windows
 
+import reader.windows.ai.DemoRag
 import reader.windows.local.Block
 import reader.windows.local.Document
 import reader.windows.local.LocalLibrary
@@ -104,6 +105,7 @@ private class DesktopReader {
             load { library -> library.notes(document.id).filter { !it.stale && it.version == document.version } }
                 .then { notes -> editNote(document, notes) }
         }
+        button("Demo ask", actions) { selected()?.let(::askDemo) }
         button("Replace version", actions) { selected()?.let(::chooseImport) }
         button("Export notes", actions) exportNotes@{
             val document = selected() ?: return@exportNotes
@@ -139,6 +141,71 @@ private class DesktopReader {
     }
 
     private fun selected() = documents.getOrNull(list.selectedIndex)
+
+    private fun askDemo(document: Document) {
+        if (System.getenv("READER_ALLOW_DEMO_AI") != "true") {
+            status.text = "Demo AI is disabled."
+            return
+        }
+        val fields = JPanel(GridLayout(0, 1))
+        val phraseInput = JTextField(query.text, 32)
+        val questionInput = JTextField(32)
+        fields.add(JLabel("Search phrase for this document"))
+        fields.add(phraseInput)
+        fields.add(JLabel("Question (demo only)"))
+        fields.add(questionInput)
+        if (JOptionPane.showConfirmDialog(window, fields, "Prepare demo question", JOptionPane.OK_CANCEL_OPTION) !=
+            JOptionPane.OK_OPTION) return
+        val phrase = phraseInput.text.trim()
+        val question = questionInput.text.trim()
+        if (phrase.length !in 1..200 || question.length !in 1..600) {
+            status.text = "Enter a search phrase (1–200) and a question (1–600)."
+            return
+        }
+        load { library ->
+            var queryId: String? = null
+            val answer = DemoRag(library, demoGateway(loopbackOnly = true)).ask(document.id, phrase, question,
+                onAccepted = { id ->
+                    queryId = id
+                    SwingUtilities.invokeLater { if (window.isDisplayable) status.text = "Demo query accepted: $id" }
+                }) { evidence ->
+                if (evidence.version != document.version) return@ask false
+                var approved = false
+                SwingUtilities.invokeAndWait {
+                    if (window.isDisplayable) approved = JOptionPane.showConfirmDialog(window,
+                        demoText("Send once to the local demo gateway?\n\nQuestion:\n$question\n\n" +
+                            "One excerpt (block ${evidence.ordinal}, version ${evidence.version.take(12)}):\n${evidence.text}"),
+                        "Confirm evidence transfer", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE) == JOptionPane.YES_OPTION
+                }
+                approved
+            }
+            answer to queryId
+        }.then { (answer, id) ->
+            if (answer == null) {
+                status.text = "Nothing sent: no matching evidence for this version, or consent not granted."
+            } else if (window.isDisplayable) {
+                val text = buildString {
+                    appendLine(answer.text)
+                    appendLine("\nCitations checked on this device:")
+                    if (answer.citations.isEmpty()) appendLine("No citations returned.")
+                    answer.citations.forEach { citation ->
+                        val anchor = citation.evidence?.let { "; block ${it.ordinal}, version ${it.version.take(12)}" }.orEmpty()
+                        appendLine("${citation.status}$anchor")
+                    }
+                    appendLine("\nQuery ID: $id")
+                }
+                JOptionPane.showMessageDialog(window, demoText(text), "Demo answer", JOptionPane.PLAIN_MESSAGE)
+                status.text = "Demo query completed: $id"
+            }
+        }
+    }
+
+    private fun demoText(text: String) = JScrollPane(JTextArea(text, 12, 56).apply {
+        isEditable = false
+        lineWrap = true
+        wrapStyleWord = true
+        caretPosition = 0
+    })
 
     private fun editNote(document: Document, notes: List<Note>) {
         if (notes.isEmpty()) {
