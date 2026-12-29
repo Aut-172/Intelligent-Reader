@@ -10,7 +10,7 @@
 |---|---|---|
 | 共享核心 | `client/settings.gradle.kts`、`client/shared/{build,android}.gradle.kts`、`src/commonMain` / `src/commonTest` | 平台无关文本分块、Markdown 标题路径与测试向量。JVM 测试、Android debug 构建已验证。 |
 | Windows | `client/windowsApp/build.gradle.kts`、`src/main/kotlin` / `src/test/kotlin` | Swing 窗口与 CLI；TXT/Markdown、PDF 文本提取和可选本地 OCR；SQLite 版本、任务租约、全文索引、阅读位置、笔记、Markdown 导出；显式进度同步试点和演示问答。 |
-| Android | `client/androidApp/build.gradle.kts`、`client/gradle.properties`、`src/main/kotlin` / `src/test/kotlin` / `src/androidTest/kotlin` | Android 12+ SAF 选择、持久 TXT/Markdown 导入、按段续读、单文档检索、按段笔记、显式 Markdown 导出及可信本地 PDF 只读预览。不申请 `INTERNET`。 |
+| Android | `client/androidApp/build.gradle.kts`、`client/gradle.properties`、`src/main/kotlin` / `src/test/kotlin` / `src/androidTest/kotlin` | Android 12+ SAF 选择、持久 TXT/Markdown 导入、按段续读、当前文档或有界文档库搜索、按段笔记、显式 Markdown 导出及可信本地 PDF 只读预览。不申请 `INTERNET`。 |
 | 服务端 | `server/pom.xml`、`src/main/resources/application.yml`、`src/main/resources/db/migration`、`src/main/java` / `src/test/java` | 单应用内 `identitysync`、`ai`、`taskaudit` 三个逻辑单元，各写自己的 PostgreSQL 表。REST/JSON、SSE、最终结果轮询；任务租约与无内容审计，无消息代理。 |
 
 原文与解析结果、全文索引、平台路径留在本机。Windows 导入保存只读内容快照，原文件不写入；版本哈希匹配用于去重，显式关联才更换现行版本。旧锚点保留笔记但标为 `stale`，旧版本不参与检索。文档队列状态和索引写入同事务提交；已过期租约不能写入结果。没有可用 OCR 能力、识别失败或超出限额的 PDF 页面保留降级标记，不伪造识别结果。
@@ -90,6 +90,8 @@ Android 单元测试与 debug APK 编译已在本机验证，产物位于 `clien
 在书架进入本地 PDF 页面，选择可信文件只预览；另行点击导入才会保存应用私有副本，可在 PDF 列表重开或移除（最多 20 份，每份 25 MiB）。主进程仅把只读文件描述符和页码交给非导出的隔离渲染服务；服务不可用时不回退到主进程解析。API 34 模拟器覆盖合成文件的发布、重开和遗留暂存文件清理；后者通过构造孤立暂存文件验证，不等同于强停、低存储或真实 SAF 提供方验收（PV-A19/A20）。
 
 笔记导出使用 SQLite V4 的持久队列：先保存私有 Markdown 快照，再选择具有持久写入授权的 SAF 目标；WorkManager 交付，结果不确定时不自动重写目标。新版流程通过导出单测和两个 APK 构建，设备验收待补（PV-A21）。
+
+在 Android 阅读界面点按「范围」切换当前文档与文档库。文档库搜索离线扫描最近 20 篇 TXT / Markdown，最多读取 8 MiB 并显示 30 条结果；受限时提示不完整。点结果跳到相应段落，不涉及 PDF 或持久全文索引（PV-A22）。
 
 ## 持续集成
 
