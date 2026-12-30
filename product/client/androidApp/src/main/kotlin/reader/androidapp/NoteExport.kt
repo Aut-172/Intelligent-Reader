@@ -9,8 +9,8 @@ internal fun writeNotesMarkdown(notes: List<LocalNote>, openDestination: () -> O
     openDestination().use { output ->
         val writer = output.bufferedWriter(Charsets.UTF_8)
         writer.write("# 阅读笔记\n\n")
-        notes.forEach { note ->
-            writer.write("## 段落 ${note.ordinal}\n\n")
+        notes.forEachIndexed { index, note ->
+            writer.write("## 笔记 ${index + 1}\n\n")
             note.body.lineSequence().forEach { line ->
                 writer.write("    ")
                 writer.write(line)

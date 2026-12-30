@@ -41,7 +41,7 @@ class LocalExportDeviceTest {
             library.stageExport(imported).also { assertTrue(library.setExportTarget(it, target)) }
         }
         library().use { it.deliverExport(exportId) }
-        assertEquals("# 阅读笔记\n\n## 段落 0\n\n    中文笔记\n\n",
+        assertEquals("# 阅读笔记\n\n## 笔记 1\n\n    中文笔记\n\n",
             context.contentResolver.openInputStream(target)!!.bufferedReader().use { it.readText() })
         context.contentResolver.openOutputStream(target, "wt")!!.use { it.write("User changed target".toByteArray()) }
         library().use { reopened ->
@@ -87,7 +87,7 @@ class LocalExportDeviceTest {
         library().use { library ->
             assertEquals(EXPORT_AWAITING, library.exportTasks().single().state)
             assertEquals(1, library.exportTasks().single().count)
-            assertEquals("# 阅读笔记\n\n## 段落 0\n\n    First\n\n",
+            assertEquals("# 阅读笔记\n\n## 笔记 1\n\n    First\n\n",
                 File(storageRoot, "exports/$id.md").readText())
             assertTrue(library.discardExport(id))
             assertFalse(File(storageRoot, "exports/$id.md").exists())

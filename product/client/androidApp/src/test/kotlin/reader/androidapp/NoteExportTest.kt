@@ -9,12 +9,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NoteExportTest {
-    @Test fun writesUtf8NotesAsLiteralTextUnderTheirParagraphs() {
+    @Test fun writesUtf8NotesAsLiteralTextWithoutInternalParagraphNumbers() {
         val output = ByteArrayOutputStream()
         writeNotesMarkdown(listOf(LocalNote(2, "中文\r\n# 标题\n![图片](https://example.invalid/image)"),
             LocalNote(7, "另一条笔记"))) { output }
-        assertEquals("# 阅读笔记\n\n## 段落 2\n\n    中文\n    # 标题\n    ![图片](https://example.invalid/image)\n\n" +
-            "## 段落 7\n\n    另一条笔记\n\n", output.toString(Charsets.UTF_8.name()))
+        assertEquals("# 阅读笔记\n\n## 笔记 1\n\n    中文\n    # 标题\n    ![图片](https://example.invalid/image)\n\n" +
+            "## 笔记 2\n\n    另一条笔记\n\n", output.toString(Charsets.UTF_8.name()))
     }
 
     @Test fun rejectsEmptyExportsBeforeOpeningTheDestination() {
