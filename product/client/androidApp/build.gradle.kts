@@ -27,6 +27,10 @@ android {
     }
 }
 
+kotlin.sourceSets.named("test") {
+    kotlin.srcDir(rootProject.file("test-fixtures/kotlin"))
+}
+
 dependencies {
     implementation(project(":shared"))
     implementation("androidx.work:work-runtime:2.10.1")

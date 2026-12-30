@@ -5,6 +5,10 @@ plugins {
 
 kotlin { jvmToolchain(21) }
 
+kotlin.sourceSets.named("test") {
+    kotlin.srcDir(rootProject.file("test-fixtures/kotlin"))
+}
+
 dependencies {
     implementation(project(":shared"))
     implementation("org.xerial:sqlite-jdbc:3.49.1.0")
