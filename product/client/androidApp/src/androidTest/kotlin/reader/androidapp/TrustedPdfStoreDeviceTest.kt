@@ -13,6 +13,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -156,6 +157,51 @@ class TrustedPdfStoreDeviceTest {
             activity?.let { opened -> instrumentation.runOnMainSync { opened.finish() } }
             assertTrue(store.remove(id))
             assertFalse(context.getSharedPreferences("trusted-pdf-names", 0).contains(id))
+        }
+    }
+
+    @Test fun duplicateNamedCopiesOpenAndRemoveById() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val store = TrustedPdfStore(context)
+        val bytes = syntheticPdf(2)
+        val baselineCount = store.entries().size
+        val name = "Shelf ${UUID.randomUUID()}.pdf"
+        val firstId = store.publish(ByteArrayInputStream(bytes), bytes.size.toLong(), name)
+        val secondId = store.publish(ByteArrayInputStream(bytes), bytes.size.toLong(), name)
+        val labels = pdfShelfLabels(store.entries(), store::displayName)
+        var activity: PdfPreviewActivity? = null
+        try {
+            activity = instrumentation.startActivitySync(
+                Intent(context, PdfPreviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ) as PdfPreviewActivity
+            val list = PdfPreviewActivity::class.java.getDeclaredField("savedList").apply { isAccessible = true }
+                .get(activity) as LinearLayout
+            val savedId = PdfPreviewActivity::class.java.getDeclaredField("savedId").apply { isAccessible = true }
+            fun row(label: String): LinearLayout = (0 until list.childCount).map { list.getChildAt(it) }
+                .filterIsInstance<LinearLayout>().single { (it.getChildAt(0) as Button).text == "打开 $label" }
+
+            instrumentation.runOnMainSync {
+                assertEquals(baselineCount + 2, list.childCount)
+                assertNotEquals(labels.getValue(firstId), labels.getValue(secondId))
+                (row(labels.getValue(secondId)).getChildAt(0) as Button).performClick()
+                assertEquals(secondId, savedId.get(activity))
+            }
+            awaitPage(instrumentation, requireNotNull(activity), 1)
+            instrumentation.runOnMainSync {
+                (row(labels.getValue(firstId)).getChildAt(1) as Button).performClick()
+                assertEquals(baselineCount + 1, list.childCount)
+                assertEquals(secondId, savedId.get(activity))
+                assertNotNull(store.open(secondId))
+                (row(name).getChildAt(1) as Button).performClick()
+                assertEquals(null, savedId.get(activity))
+                assertEquals(null, store.open(secondId))
+                assertEquals(baselineCount, (0 until list.childCount).count { list.getChildAt(it) is LinearLayout })
+            }
+        } finally {
+            activity?.let { current -> instrumentation.runOnMainSync { current.finish() } }
+            store.remove(firstId)
+            store.remove(secondId)
         }
     }
 

@@ -103,11 +103,12 @@ class PdfPreviewActivity : Activity() {
     private fun refreshSaved() {
         savedList.removeAllViews()
         val ids = store.entries()
+        val labels = pdfShelfLabels(ids, store::displayName)
         if (ids.isEmpty()) savedList.addView(TextView(this).apply { text = "暂无已导入 PDF" })
         ids.forEach { id ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             row.addView(Button(this).apply {
-                text = "打开 ${store.displayName(id)}"
+                text = "打开 ${labels.getValue(id)}"
                 setOnClickListener {
                     if (importing) return@setOnClickListener
                     val uri = store.open(id)
