@@ -103,7 +103,11 @@ class LocalLibraryTest {
         assertTrue(library.processNext())
         assertEquals("OCR_REQUIRED", library.documents().single().degradation)
         assertTrue(library.blocks(document.id).isEmpty())
-        library.retryUnindexed(document.id)
+        assertEquals("DOCUMENT_VERSION_CHANGED_REFRESH", assertFailsWith<IllegalArgumentException> {
+            library.retryUnindexed(document.id, "outdated-version")
+        }.message)
+        assertEquals("SUCCEEDED", library.tasks().single().status)
+        library.retryUnindexed(document.id, document.version)
         assertEquals("QUEUED", library.tasks().single().status)
         assertEquals(0, library.tasks().single().attempts)
         assertTrue(library.processNext())

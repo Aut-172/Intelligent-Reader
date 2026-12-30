@@ -62,6 +62,7 @@ private class DesktopReader {
         button("Import") { chooseImport() }
         button("Refresh") { refresh() }
         button("Read document") { selected()?.let(::read) }
+        button("Retry parsing") { retryParsing() }
         button("Outline", actions) { showOutline() }
         navigation.add(query)
         navigation.add(searchAll)
@@ -143,6 +144,26 @@ private class DesktopReader {
     }
 
     private fun selected() = documents.getOrNull(list.selectedIndex)
+
+    private fun retryParsing() {
+        val document = displayedDocument?.takeIf { it == selected() } ?: run {
+            status.text = "Open a document to check whether it can be retried."
+            return
+        }
+        if (displayedContent?.anchors?.isNotEmpty() != false ||
+            (document.status != "FAILED" && document.degradation != "OCR_REQUIRED")) {
+            status.text = "Retry is available only for failed or OCR-required documents with no indexed text."
+            return
+        }
+        if (JOptionPane.showConfirmDialog(window,
+                "Retry parsing this version from the local copy? Existing indexed blocks will not be replaced.",
+                "Retry parsing", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return
+        load { library ->
+            library.retryUnindexed(document.id, document.version)
+            while (library.processNext()) Unit
+            library.documents()
+        }.then(::showDocuments)
+    }
 
     private fun showOutline() {
         val document = displayedDocument?.takeIf { it == selected() }
