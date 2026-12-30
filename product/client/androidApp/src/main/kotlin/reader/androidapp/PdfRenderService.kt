@@ -16,6 +16,7 @@ import android.os.Messenger
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SharedMemory
+import android.os.SystemClock
 import android.system.OsConstants
 import java.util.concurrent.Executors
 
@@ -23,7 +24,7 @@ internal class PdfRenderService : Service() {
     private val worker = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
     private val messenger = Messenger(Handler(Looper.getMainLooper()) { message ->
-        if ((message.what != RENDER && message.what != TEXT && message.what != LOCATE) || message.replyTo == null) return@Handler false
+        if ((message.what != RENDER && message.what != TEXT && message.what != LOCATE && message.what != SEARCH) || message.replyTo == null) return@Handler false
         val operation = message.what
         val descriptor = message.data.getParcelable<ParcelFileDescriptor>("descriptor")
         val index = message.data.getInt("index", -1)
@@ -37,16 +38,17 @@ internal class PdfRenderService : Service() {
                 when (operation) {
                     TEXT -> text(descriptor, index)
                     LOCATE -> locate(descriptor, index, query)
+                    SEARCH -> search(descriptor, query)
                     else -> render(descriptor, index)
                 }
             } catch (failure: Exception) {
                 Bundle().apply {
-                    putString("error", if (failure is PdfPreviewFailure) failure.message else if (operation == LOCATE) "本页定位不可用；预览仍可使用" else if (operation == TEXT) "本页文字不可用；预览仍可使用" else "PDF 无法读取或文件已损坏；未复制文件")
+                    putString("error", if (failure is PdfPreviewFailure) failure.message else if (operation == SEARCH) "全文查找不可用；预览仍可使用" else if (operation == LOCATE) "本页定位不可用；预览仍可使用" else if (operation == TEXT) "本页文字不可用；预览仍可使用" else "PDF 无法读取或文件已损坏；未复制文件")
                 }
             } catch (_: LinkageError) {
                 Bundle().apply { putString("error", "本机文字或定位接口不可用；预览仍可使用") }
             } catch (_: OutOfMemoryError) {
-                Bundle().apply { putString("error", if (operation == LOCATE) "内存不足；本页定位不可用" else if (operation == TEXT) "内存不足；本页文字不可用" else "内存不足；无法预览此页") }
+                Bundle().apply { putString("error", if (operation == SEARCH) "内存不足；全文查找不可用" else if (operation == LOCATE) "内存不足；本页定位不可用" else if (operation == TEXT) "内存不足；本页文字不可用" else "内存不足；无法预览此页") }
             }
             handler.post {
                 handler.removeCallbacks(watchdog)
@@ -128,6 +130,31 @@ internal class PdfRenderService : Service() {
         }
     }
 
+    private fun search(descriptor: ParcelFileDescriptor, query: String): Bundle {
+        if (Build.VERSION.SDK_INT < 35) {
+            descriptor.close()
+            throw PdfPreviewFailure("本机全文查找仅支持 Android 15（API 35）及以上")
+        }
+        val renderer = try {
+            validatePdfLocationQuery(query)
+            validatePdfPreviewFileSize(descriptor.statSize)
+            PdfRenderer(descriptor)
+        } catch (failure: Throwable) {
+            descriptor.close()
+            throw failure
+        }
+        renderer.use {
+            val hits = scanPdfDocument(renderer.pageCount, SystemClock::elapsedRealtime) { index ->
+                renderer.openPage(index).use { page -> page.searchText(query).isNotEmpty() }
+            }
+            return Bundle().apply {
+                putIntArray("pages", hits.pages.toIntArray())
+                putInt("scanned", hits.scannedPages)
+                putInt("count", hits.pageCount)
+            }
+        }
+    }
+
     private fun render(descriptor: ParcelFileDescriptor, index: Int): Bundle {
         val renderer = try {
             validatePdfPreviewFileSize(descriptor.statSize)
@@ -179,6 +206,7 @@ internal class PdfRenderService : Service() {
         internal const val RENDER = 1
         internal const val TEXT = 2
         internal const val LOCATE = 3
+        internal const val SEARCH = 4
     }
 }
 

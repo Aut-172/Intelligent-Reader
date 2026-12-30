@@ -29,6 +29,9 @@ class PdfPreviewActivity : Activity() {
     private lateinit var locationButton: Button
     private lateinit var previousLocation: Button
     private lateinit var locationStatus: TextView
+    private lateinit var searchButton: Button
+    private lateinit var searchStatus: TextView
+    private lateinit var searchResults: LinearLayout
     private lateinit var previous: Button
     private lateinit var next: Button
     private lateinit var pageInput: EditText
@@ -58,6 +61,9 @@ class PdfPreviewActivity : Activity() {
     private var locationMatches: List<List<RectF>> = emptyList()
     private var locationIndex = 0
     private var locationTruncated = false
+    private var searchGeneration = 0
+    private var searching = false
+    private var pendingSearchPage: Int? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -136,12 +142,12 @@ class PdfPreviewActivity : Activity() {
         content.addView(textStatus)
         val locationRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         locationInput = EditText(this).apply {
-            hint = "定位本页文字（不 OCR）"
+            hint = "查找原生文字（不 OCR）"
             setSingleLine(true)
             filters = arrayOf(android.text.InputFilter.LengthFilter(PdfPagePreview.MAX_LOCATION_QUERY))
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) { clearLocation(); updateNavigation() }
+                override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) { clearLocation(); clearSearch(); updateNavigation() }
                 override fun afterTextChanged(text: Editable?) = Unit
             })
         }
@@ -151,6 +157,11 @@ class PdfPreviewActivity : Activity() {
             setOnClickListener { locateCurrentPage() }
         }
         locationRow.addView(locationButton)
+        searchButton = Button(this).apply {
+            text = "全文查找"
+            setOnClickListener { searchDocument() }
+        }
+        locationRow.addView(searchButton)
         content.addView(locationRow)
         previousLocation = Button(this).apply {
             text = "上一处匹配"
@@ -165,6 +176,10 @@ class PdfPreviewActivity : Activity() {
             if (Build.VERSION.SDK_INT < 35) text = "本机页内定位需要 Android 15（API 35）；图片预览仍可使用"
         }
         content.addView(locationStatus)
+        searchStatus = TextView(this)
+        content.addView(searchStatus)
+        searchResults = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(searchResults)
         image = PdfLocationImageView(this).apply { adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER }
         content.addView(image, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         scroll = ScrollView(this).apply { addView(content) }
@@ -193,6 +208,7 @@ class PdfPreviewActivity : Activity() {
                         message.text = "私有副本不可读；未打开"
                         refreshSaved()
                     } else {
+                        clearSearch()
                         savedId = id
                         selected = uri
                         page = store.readingPage(id)
@@ -208,6 +224,7 @@ class PdfPreviewActivity : Activity() {
                     if (importing) return@setOnClickListener
                     if (store.remove(id)) {
                         if (savedId == id) {
+                            clearSearch()
                             savedId = null
                             selected = null
                             generation++
@@ -246,6 +263,7 @@ class PdfPreviewActivity : Activity() {
                         ?: "PDF 复制或校验失败；未添加到私有列表"
                     updateNavigation()
                 } else {
+                    clearSearch()
                     savedId = id
                     selected = store.open(id)
                     page = 0
@@ -286,6 +304,7 @@ class PdfPreviewActivity : Activity() {
             return
         }
         selected = uri
+        clearSearch()
         savedId = null
         page = 0
         pageCount = 0
@@ -377,6 +396,66 @@ class PdfPreviewActivity : Activity() {
         }
     }
 
+    private fun searchDocument() {
+        if (Build.VERSION.SDK_INT < 35 || importing || searching || requestedPage != null || bitmap == null) return
+        val query = locationInput.text.toString().trim()
+        try {
+            validatePdfLocationQuery(query)
+        } catch (failure: PdfPreviewFailure) {
+            searchStatus.text = failure.message
+            return
+        }
+        val uri = selected ?: return
+        clearSearch()
+        val request = searchGeneration
+        searching = true
+        searchStatus.text = "正在隔离进程查找原生文字…"
+        updateNavigation()
+        worker.execute {
+            val result = try {
+                Result.success(PdfPagePreview(this).search(uri, query))
+            } catch (failure: Exception) {
+                Result.failure(failure)
+            } catch (_: OutOfMemoryError) {
+                Result.failure(PdfPreviewFailure("内存不足；全文查找不可用"))
+            }
+            runOnUiThread {
+                if (isDestroyed || request != searchGeneration || selected != uri) return@runOnUiThread
+                searching = false
+                val hits = result.getOrNull()
+                if (hits == null) {
+                    searchStatus.text = (result.exceptionOrNull() as? PdfPreviewFailure)?.message ?: "全文查找不可用；预览仍可使用"
+                } else if (hits.pageCount != pageCount) {
+                    searchStatus.text = "文件页数已改变；请重新打开 PDF"
+                } else {
+                    searchStatus.text = "已查 ${hits.scannedPages} / ${hits.pageCount} 页，命中 ${hits.pages.size} 页" +
+                        if (hits.truncated) "（限时或达到 $MAX_DOCUMENT_HITS 页上限；未扫描页不代表无匹配）" else "（已查完整份文件）"
+                    hits.pages.forEach { index ->
+                        searchResults.addView(Button(this).apply {
+                            text = "匹配 · 第 ${index + 1} 页"
+                            setOnClickListener {
+                                if (!isNavigationAvailable()) return@setOnClickListener
+                                if (page == index) locateCurrentPage() else {
+                                    show(index)
+                                    pendingSearchPage = index
+                                }
+                            }
+                        })
+                    }
+                }
+                updateNavigation()
+            }
+        }
+    }
+
+    private fun clearSearch() {
+        searchGeneration++
+        searching = false
+        pendingSearchPage = null
+        searchStatus.text = if (Build.VERSION.SDK_INT < 35) "本机全文查找需要 Android 15（API 35）；图片预览仍可使用" else ""
+        searchResults.removeAllViews()
+    }
+
     private fun showLocation() {
         val bounds = locationMatches[locationIndex]
         image.showLocation(bounds)
@@ -404,6 +483,7 @@ class PdfPreviewActivity : Activity() {
         val uri = selected ?: return
         if (pageCount != 0 && index !in 0 until pageCount) return
         val request = ++generation
+        pendingSearchPage = null
         requestedPage = index
         clearImage()
         textStatus.text = ""
@@ -458,6 +538,10 @@ class PdfPreviewActivity : Activity() {
                     message.text = "第 ${page + 1} / $pageCount 页 · ${if (savedId == null) "临时预览" else "私有 PDF 副本"}"
                 }
                 updateNavigation()
+                if (rendered != null && pendingSearchPage == page) {
+                    pendingSearchPage = null
+                    locateCurrentPage()
+                }
             }
         }
     }
@@ -472,6 +556,7 @@ class PdfPreviewActivity : Activity() {
         importButton.isEnabled = !importing && selected != null && savedId == null && pageCount > 0
         textButton.isEnabled = !importing && requestedPage == null && bitmap != null
         locationButton.isEnabled = Build.VERSION.SDK_INT >= 35 && !importing && !locating && requestedPage == null && bitmap != null
+        searchButton.isEnabled = Build.VERSION.SDK_INT >= 35 && !importing && !searching && requestedPage == null && bitmap != null
         previousLocation.isEnabled = !locating && isNavigationAvailable() && bitmap != null && locationMatches.isNotEmpty()
         locationInput.isEnabled = Build.VERSION.SDK_INT >= 35 && !importing && requestedPage == null && bitmap != null
         bookmarkButton.isEnabled = savedId != null && isNavigationAvailable() && bitmap != null
@@ -516,6 +601,7 @@ class PdfPreviewActivity : Activity() {
 
     override fun onDestroy() {
         generation++
+        searchGeneration++
         worker.shutdownNow()
         clearImage()
         super.onDestroy()

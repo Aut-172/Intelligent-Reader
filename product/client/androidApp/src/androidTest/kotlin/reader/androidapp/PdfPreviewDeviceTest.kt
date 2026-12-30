@@ -41,6 +41,11 @@ class PdfPreviewDeviceTest {
                 assertEquals(320, rendered.pageWidth)
                 assertEquals(480, rendered.pageHeight)
                 if (Build.VERSION.SDK_INT >= 35) {
+                    val hits = preview.search(uri, "Needle")
+                    assertEquals(listOf(0), hits.pages)
+                    assertEquals(2, hits.scannedPages)
+                    assertTrue(!hits.truncated)
+                    assertTrue(preview.search(uri, "Missing").pages.isEmpty())
                     val found = preview.locate(uri, 0, "Needle", rendered.pageWidth, rendered.pageHeight)
                     assertTrue(found.matches.isNotEmpty())
                     assertTrue(found.matches.first().any { it.left >= 0 && it.right <= 320 && it.top < 50 && it.bottom > 30 })
@@ -48,6 +53,7 @@ class PdfPreviewDeviceTest {
                     assertTrue(runCatching { preview.locate(uri, 0, "Needle", 321, 480) }.isFailure)
                     assertTrue(runCatching { preview.locate(uri, 2, "Needle", 320, 480) }.isFailure)
                 } else {
+                    assertTrue(runCatching { preview.search(uri, "Needle") }.exceptionOrNull() is PdfPreviewFailure)
                     assertTrue(runCatching { preview.locate(uri, 0, "Needle", 320, 480) }.exceptionOrNull() is PdfPreviewFailure)
                 }
             } finally {

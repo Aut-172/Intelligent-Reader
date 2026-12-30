@@ -110,6 +110,20 @@ internal class PdfPagePreview(private val context: Context) {
         return PdfLocationMatches(matches, reply.data.getBoolean("truncated"))
     }
 
+    fun search(uri: Uri, query: String): PdfDocumentHits {
+        if (Build.VERSION.SDK_INT < 35) throw PdfPreviewFailure("本机全文查找仅支持 Android 15（API 35）及以上")
+        validatePdfLocationQuery(query)
+        val reply = request(uri, 0, PdfRenderService.SEARCH, query)
+        val count = reply.data.getInt("count")
+        validatePdfPreviewPageCount(count)
+        val scanned = reply.data.getInt("scanned", -1)
+        val pages = reply.data.getIntArray("pages") ?: throw PdfPreviewFailure("隔离查找结果无效")
+        if (scanned !in 0..count || pages.size > MAX_DOCUMENT_HITS ||
+            pages.any { it !in 0 until scanned } || pages.toList() != pages.distinct().sorted()
+        ) throw PdfPreviewFailure("隔离查找结果无效")
+        return PdfDocumentHits(pages.toList(), scanned, count)
+    }
+
     private fun request(uri: Uri, index: Int, operation: Int, query: String? = null): PdfRenderReply {
         val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
             ?: throw PdfPreviewFailure("无法读取所选文件")
