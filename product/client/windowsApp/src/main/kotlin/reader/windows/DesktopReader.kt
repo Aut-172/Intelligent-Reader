@@ -469,6 +469,10 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             ?.let { it.pageAt(content.caretPosition) }
         val page = JOptionPane.showInputDialog(window, "PDF page number (1–500):", currentPage ?: 1)
             ?.toString()?.toIntOrNull() ?: return
+        previewPdfPage(document, page)
+    }
+
+    private fun previewPdfPage(document: Document, page: Int) {
         if (page !in 1..500) {
             status.text = "PDF_PAGE_OUT_OF_RANGE"
             return
@@ -777,7 +781,8 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                                                           selected: Boolean, focus: Boolean): java.awt.Component {
                     super.getListCellRendererComponent(source, value, index, selected, focus)
                     val result = value as SearchChoice
-                    text = "<html><b>${escapeHtml(result.title)}</b><br>" +
+                    val pageLabel = result.hit.block.page?.let { " · 第 $it 页" }.orEmpty()
+                    text = "<html><b>${escapeHtml(result.title)}$pageLabel</b><br>" +
                         "${escapeHtml(result.snippet)}</html>"
                     background = if (selected) ReaderPalette.greenTint else ReaderPalette.paper
                     foreground = if (selected) ReaderPalette.green else ReaderPalette.ink
@@ -786,6 +791,16 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                 }
             }
         }
+        val previewOriginal = JCheckBox("同时打开 PDF 原页").apply {
+            styleReaderCheckBox(this)
+            toolTipText = "从本地只读副本预览命中页；不会改写原文件。"
+        }
+        fun updatePreviewOption() {
+            previewOriginal.isEnabled = results.selectedValue?.hit?.block?.page?.let { it in 1..500 } == true
+            if (!previewOriginal.isEnabled) previewOriginal.isSelected = false
+        }
+        updatePreviewOption()
+        results.addListSelectionListener { if (!it.valueIsAdjusting) updatePreviewOption() }
         val panel = JPanel(BorderLayout(0, 10)).apply {
             background = ReaderPalette.paper
             add(JLabel("搜索结果 · Search results (${choices.size})").apply {
@@ -793,6 +808,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                 foreground = ReaderPalette.ink
             }, BorderLayout.NORTH)
             add(JScrollPane(results).apply { styleReaderScrollPane(this); preferredSize = Dimension(560, 300) }, BorderLayout.CENTER)
+            add(previewOriginal, BorderLayout.SOUTH)
         }
         if (JOptionPane.showConfirmDialog(window, panel, "Search results", JOptionPane.OK_CANCEL_OPTION,
                 JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return
@@ -810,11 +826,12 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         } finally {
             selectingSearchHit = false
         }
-        read(documents[index], hit.block.ordinal, searchPhrase = phrase)
+        val previewPage = hit.block.page?.takeIf { previewOriginal.isSelected && it in 1..500 }
+        read(documents[index], hit.block.ordinal, searchPhrase = phrase, previewPage = previewPage)
     }
 
     private fun read(document: Document, targetOrdinal: Int? = null, evidence: Evidence? = null,
-                     searchPhrase: String? = null, note: Note? = null) {
+                     searchPhrase: String? = null, note: Note? = null, previewPage: Int? = null) {
         clearReader("Loading document…")
         val request = readerRequest
         load { library ->
@@ -875,6 +892,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                         "扫描件暂无可读文字。点击「重试解析 / OCR」配置并识别本地副本。"
                     else -> "Local workspace"
                 }
+                if (previewPage != null && targetOffset != null) previewPdfPage(document, previewPage)
             }
         }
     }

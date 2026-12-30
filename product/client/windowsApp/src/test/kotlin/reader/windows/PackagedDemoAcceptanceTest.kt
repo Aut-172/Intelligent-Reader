@@ -60,8 +60,14 @@ class PackagedDemoAcceptanceTest {
         val processed = library.documents().single()
         assertEquals("READY", processed.status)
         assertEquals(null, processed.degradation)
-        val hits = library.search("ORCHID", scan.id)
-        assertTrue(hits.any { it.block.page == 1 && it.block.text.contains("ORCHID", ignoreCase = true) })
+        val hit = library.search("ORCHID", scan.id).first { it.block.text.contains("ORCHID", ignoreCase = true) }
+        assertEquals(1, hit.block.page)
+        val preview = library.pdfPage(hit.documentId, hit.version, requireNotNull(hit.block.page))
+        try {
+            assertTrue(preview.width > 0 && preview.height > 0)
+        } finally {
+            preview.flush()
+        }
         assertContentEquals(bytes, Files.readAllBytes(source))
     }
 }
