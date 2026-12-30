@@ -44,6 +44,13 @@ class ReaderContentTest {
         assertNull(rendered.resumeOffset(document.version))
     }
 
+    @Test fun noteAnchorOpensTheDocumentBlockWithoutChangingResume() {
+        val note = Note("note", document.version, 3, "See this paragraph", false)
+        val rendered = renderReaderContent(document, blocks, listOf(note), Position(document.version, 8, false))
+        assertEquals(rendered.text.indexOf("[3]"), rendered.offsetAt(note.ordinal))
+        assertEquals(rendered.text.indexOf("[8]"), rendered.resumeOffset(document.version))
+    }
+
     @Test fun opensOnlyVerifiedCurrentEvidenceWithTheOriginalExcerpt() {
         val evidence = Evidence(document.id, document.version, 8, 7, "paragraph")
         val citation = Citation(evidence.evidenceId, CitationStatus.VERIFIED, evidence)

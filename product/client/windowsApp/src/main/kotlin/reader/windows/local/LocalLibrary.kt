@@ -155,6 +155,19 @@ class LocalLibrary(database: Path, private val clock: Clock = Clock.systemUTC())
             WHERE d.id=? ORDER BY n.rowid""", documentId) { Note(getString(1), getString(2), getInt(3), getString(4), getBoolean(5)) }
     }
 
+    internal fun requireCurrentNote(documentId: String, version: String, expected: Note) {
+        require(!expected.stale && expected.version == version) { "NOTE_CHANGED_REFRESH" }
+        storage.read { db ->
+            require(db.rows("""SELECT n.ordinal FROM document d
+                JOIN note n ON n.version_hash=d.current_hash
+                JOIN content_block b ON b.version_hash=n.version_hash AND b.ordinal=n.ordinal
+                WHERE d.id=? AND d.current_hash=? AND n.id=? AND n.ordinal=? AND n.body=?""",
+                documentId, version, expected.id, expected.ordinal, expected.text) { getInt(1) }.singleOrNull() != null) {
+                "NOTE_CHANGED_REFRESH"
+            }
+        }
+    }
+
     internal fun editNote(documentId: String, expected: Note, text: String): Note {
         require(text.isNotBlank() && text.length <= 8_000) { "INVALID_NOTE" }
         require(!expected.stale) { "NOTE_CHANGED_REFRESH" }

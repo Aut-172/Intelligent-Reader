@@ -14,6 +14,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LocalLibraryTest {
@@ -68,6 +69,51 @@ class LocalLibraryTest {
             library.editNote(document.id, edited, "Edit on the old version")
         }.message)
         assertEquals(listOf(edited.copy(stale = true)), library.notes(document.id))
+    }
+
+    @Test fun noteNavigationRevalidatesTheStoredAnchorWithoutSavingProgress() {
+        val library = LocalLibrary(database)
+        val path = root.resolve("notes.txt").apply { writeText("A paragraph") }
+        val document = library.import(path)
+        assertTrue(library.processNext())
+        val note = library.saveNote(document.id, document.version, 0, "Saved note")
+        library.requireCurrentNote(document.id, document.version, note)
+        assertNull(library.position(document.id))
+
+        val other = library.import(root.resolve("other.txt").apply { writeText("Other paragraph") })
+        assertEquals("NOTE_CHANGED_REFRESH", assertFailsWith<IllegalArgumentException> {
+            library.requireCurrentNote(other.id, other.version, note)
+        }.message)
+        assertEquals("NOTE_CHANGED_REFRESH", assertFailsWith<IllegalArgumentException> {
+            library.requireCurrentNote(document.id, document.version, note.copy(ordinal = 1))
+        }.message)
+        val edited = library.editNote(document.id, note, "Updated note")
+        assertEquals("NOTE_CHANGED_REFRESH", assertFailsWith<IllegalArgumentException> {
+            library.requireCurrentNote(document.id, document.version, note)
+        }.message)
+        library.requireCurrentNote(document.id, document.version, edited)
+        Storage(database).write { db -> db.execute("DELETE FROM note WHERE id=?", note.id) }
+        assertEquals("NOTE_CHANGED_REFRESH", assertFailsWith<IllegalArgumentException> {
+            library.requireCurrentNote(document.id, document.version, edited)
+        }.message)
+        assertNull(library.position(document.id))
+    }
+
+    @Test fun noteNavigationRejectsReplacedVersions() {
+        val library = LocalLibrary(database)
+        val path = root.resolve("versions.txt").apply { writeText("First version") }
+        val document = library.import(path)
+        assertTrue(library.processNext())
+        val note = library.saveNote(document.id, document.version, 0, "Old anchor")
+        path.writeText("Replacement version")
+        library.import(path, document.id)
+        assertEquals("NOTE_CHANGED_REFRESH", assertFailsWith<IllegalArgumentException> {
+            library.requireCurrentNote(document.id, document.version, note)
+        }.message)
+        assertEquals("NOTE_CHANGED_REFRESH", assertFailsWith<IllegalArgumentException> {
+            library.requireCurrentNote(document.id, document.version, note.copy(stale = true))
+        }.message)
+        assertNull(library.position(document.id))
     }
 
     @Test fun searchesSupplementaryUnicodeLetters() {

@@ -108,6 +108,14 @@ private class DesktopReader {
             load { library -> library.notes(document.id).filter { !it.stale && it.version == document.version } }
                 .then { notes -> editNote(document, notes) }
         }
+        button("Go to note", actions) goToNote@{
+            val document = displayedDocument?.takeIf { it == selected() } ?: run {
+                status.text = "Open a document to view its notes."
+                return@goToNote
+            }
+            load { library -> library.notes(document.id).filter { !it.stale && it.version == document.version } }
+                .then { notes -> goToNote(document, notes) }
+        }
         button("Demo ask", actions) { selected()?.let(::askDemo) }
         button("Replace version", actions) { selected()?.let(::chooseImport) }
         button("Export notes", actions) exportNotes@{
@@ -271,6 +279,17 @@ private class DesktopReader {
         load { library -> library.editNote(document.id, choice.note, text) }.then { read(document, choice.note.ordinal) }
     }
 
+    private fun goToNote(document: Document, notes: List<Note>) {
+        if (notes.isEmpty()) {
+            status.text = "No notes for the current version."
+            return
+        }
+        val choices = notes.map(::NoteChoice).toTypedArray()
+        val choice = JOptionPane.showInputDialog(window, "Select a note to open its block:", "Go to note",
+            JOptionPane.PLAIN_MESSAGE, null, choices, choices.first()) as? NoteChoice ?: return
+        if (selected() == document && displayedDocument == document) read(document, choice.note.ordinal, note = choice.note)
+    }
+
     private fun chooseImport(replace: Document? = null) {
         val picker = JFileChooser().apply { if (replace != null) dialogTitle = "Replace version of ${replace.title}" }
         if (picker.showOpenDialog(window) != JFileChooser.APPROVE_OPTION) return
@@ -313,7 +332,8 @@ private class DesktopReader {
         read(documents[index], hit.block.ordinal, searchPhrase = phrase)
     }
 
-    private fun read(document: Document, targetOrdinal: Int? = null, evidence: Evidence? = null, searchPhrase: String? = null) {
+    private fun read(document: Document, targetOrdinal: Int? = null, evidence: Evidence? = null,
+                     searchPhrase: String? = null, note: Note? = null) {
         clearReader("Loading document…")
         val request = readerRequest
         load { library ->
@@ -327,7 +347,9 @@ private class DesktopReader {
             val notes = library.notes(document.id)
             val position = library.position(document.id)
             verifyVersion()
+            if (note != null) library.requireCurrentNote(document.id, document.version, note)
             val rendered = renderReaderContent(document, blocks, notes, position)
+            require(note == null || rendered.offsetAt(note.ordinal) != null) { "NOTE_CHANGED_REFRESH" }
             val excerpt = evidence?.takeIf { it.belongsTo(document) }?.let(rendered::excerptRange)
             require(evidence == null || excerpt != null) {
                 "CITATION_CHANGED_REFRESH"
