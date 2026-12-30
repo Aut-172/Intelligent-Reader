@@ -46,6 +46,8 @@ private class DesktopReader {
     private var readerRequest = 0
     private lateinit var savePositionButton: JButton
     private lateinit var resumeButton: JButton
+    private lateinit var cancelDemoButton: JButton
+    private var demoQuery: DemoQueryState? = null
 
     fun show() {
         val bar = JPanel(GridLayout(2, 1))
@@ -117,6 +119,11 @@ private class DesktopReader {
                 .then { notes -> goToNote(document, notes) }
         }
         button("Demo ask", actions) { selected()?.let(::askDemo) }
+        cancelDemoButton = JButton("Cancel demo query").also { control ->
+            control.isEnabled = false
+            control.addActionListener { cancelDemoQuery() }
+            actions.add(control)
+        }
         button("Replace version", actions) { selected()?.let(::chooseImport) }
         button("Export notes", actions) exportNotes@{
             val document = selected() ?: return@exportNotes
@@ -192,6 +199,7 @@ private class DesktopReader {
     }
 
     private fun askDemo(document: Document) {
+        if (loading) return
         if (System.getenv("READER_ALLOW_DEMO_AI") != "true") {
             status.text = "Demo AI is disabled."
             return
@@ -211,12 +219,20 @@ private class DesktopReader {
             status.text = "Enter a search phrase (1–200) and a question (1–600)."
             return
         }
+        demoQuery = null
+        cancelDemoButton.isEnabled = false
         load { library ->
             var queryId: String? = null
             val answer = DemoRag(library, demoGateway(loopbackOnly = true)).ask(document.id, phrase, question,
                 onAccepted = { id ->
                     queryId = id
-                    SwingUtilities.invokeLater { if (window.isDisplayable) status.text = "Demo query accepted: $id" }
+                    SwingUtilities.invokeLater {
+                        if (window.isDisplayable) {
+                            demoQuery = DemoQueryState(id)
+                            cancelDemoButton.isEnabled = true
+                            status.text = "Demo query accepted: $id"
+                        }
+                    }
                 }) { evidence ->
                 if (evidence.version != document.version) return@ask false
                 var approved = false
@@ -229,7 +245,20 @@ private class DesktopReader {
                 approved
             }
             answer to queryId
-        }.then { (answer, id) ->
+        }.then(onFailure = { failure ->
+            val active = demoQuery
+            active?.finish()
+            cancelDemoButton.isEnabled = false
+            status.text = when {
+                active?.cancelStatus == "cancelled" || failure.message == "AI_QUERY_CANCELLED" ->
+                    "Demo query cancelled: ${active?.id.orEmpty()}"
+                active?.cancelPending == true -> "Demo query ended; cancel confirmation pending: ${active.id}"
+                active?.cancellationUnconfirmed == true -> "Demo query ended; cancellation unconfirmed: ${active.id}"
+                else -> "Demo query failed: ${failure.message ?: "unknown error"}"
+            }
+        }) { (answer, id) ->
+            demoQuery?.finish()
+            cancelDemoButton.isEnabled = false
             if (answer == null) {
                 status.text = "Nothing sent: no matching evidence for this version, or consent not granted."
             } else if (window.isDisplayable) {
@@ -255,6 +284,32 @@ private class DesktopReader {
                 }
             }
         }
+    }
+
+    private fun cancelDemoQuery() {
+        val active = demoQuery ?: return
+        if (!active.requestCancel()) return
+        cancelDemoButton.isEnabled = false
+        status.text = "Requesting cancellation: ${active.id}"
+        object : SwingWorker<String, Nothing>() {
+            override fun doInBackground(): String = demoGateway(loopbackOnly = true).cancel(active.id)
+
+            override fun done() {
+                val result = runCatching { get() }
+                result.onSuccess(active::confirmCancel).onFailure { active.cancelUnconfirmed() }
+                if (!window.isDisplayable || demoQuery !== active) return
+                result.onSuccess { outcome ->
+                    status.text = when (outcome) {
+                        "cancelled" -> "Demo query cancelled: ${active.id}"
+                        "completed" -> "Demo query already completed; cancellation did not take effect: ${active.id}"
+                        else -> "Demo query already failed; cancellation did not take effect: ${active.id}"
+                    }
+                }.onFailure { failure ->
+                    status.text = "Cancellation unconfirmed for ${active.id}: ${failure.cause?.message ?: failure.message}"
+                }
+                cancelDemoButton.isEnabled = demoQuery === active && active.canCancel
+            }
+        }.execute()
     }
 
     private fun demoText(text: String) = JScrollPane(JTextArea(text, 12, 56).apply {
@@ -410,7 +465,9 @@ private class DesktopReader {
     private fun <T> load(operation: (LocalLibrary) -> T) = Pending(operation)
 
     private inner class Pending<T>(private val operation: (LocalLibrary) -> T) {
-        fun then(success: (T) -> Unit) {
+        fun then(success: (T) -> Unit) = then(null, success)
+
+        fun then(onFailure: ((Throwable) -> Unit)?, success: (T) -> Unit) {
             if (loading) return
             loading = true
             status.text = "Working locally…"
@@ -426,12 +483,48 @@ private class DesktopReader {
                         status.text = "Local workspace"
                         success(it)
                     }.onFailure {
-                        status.text = (it.cause as? IllegalArgumentException)?.message ?: "Local operation failed."
+                        val failure = it.cause ?: it
+                        if (onFailure != null) onFailure(failure)
+                        else status.text = (failure as? IllegalArgumentException)?.message ?: "Local operation failed."
                     }
                     updateReaderActions()
                 }
             }.execute()
         }
+    }
+}
+
+internal class DemoQueryState(val id: String) {
+    var cancelPending = false
+        private set
+    var cancelStatus: String? = null
+        private set
+    var cancellationUnconfirmed = false
+        private set
+    private var finished = false
+    val canCancel: Boolean get() = !finished && !cancelPending && cancelStatus == null
+
+    fun requestCancel(): Boolean {
+        if (!canCancel) return false
+        cancelPending = true
+        cancellationUnconfirmed = false
+        return true
+    }
+
+    fun confirmCancel(status: String) {
+        require(status in setOf("cancelled", "completed", "failed"))
+        cancelPending = false
+        cancelStatus = status
+        cancellationUnconfirmed = false
+    }
+
+    fun cancelUnconfirmed() {
+        cancelPending = false
+        cancellationUnconfirmed = true
+    }
+
+    fun finish() {
+        finished = true
     }
 }
 
