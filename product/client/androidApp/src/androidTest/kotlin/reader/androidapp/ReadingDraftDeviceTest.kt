@@ -7,9 +7,11 @@ import java.util.UUID
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import reader.core.ReadingProgressContract
 
 class ReadingDraftDeviceTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -67,7 +69,7 @@ class ReadingDraftDeviceTest {
         }
     }
 
-    @Test fun v4ToV5KeepsExportNotesPositionAndDocument() {
+    @Test fun v4ToV6KeepsExportNotesPositionAndDocument() {
         val documentId = UUID.randomUUID().toString()
         val exportId = UUID.randomUUID().toString()
         val document = LocalDocument(documentId, "Existing", false, "existing-fingerprint")
@@ -87,7 +89,7 @@ class ReadingDraftDeviceTest {
             previous.version = 4
         }
         library().use { upgraded ->
-            assertEquals(5, upgraded.writableDatabase.version)
+            assertEquals(6, upgraded.writableDatabase.version)
             assertEquals(listOf(document), upgraded.documents())
             assertEquals(listOf(LocalNote(0, "Fixture note")), upgraded.notes(document))
             assertEquals(0, upgraded.readingPosition(document))
@@ -98,6 +100,60 @@ class ReadingDraftDeviceTest {
         library().use { reopened ->
             assertEquals(1, reopened.readingDrafts().size)
             assertEquals(listOf(ExportTask(exportId, 1, EXPORT_AWAITING)), reopened.exportTasks())
+        }
+    }
+
+    @Test fun exactVersionBindingPersistsAndDoesNotMoveDraftsOrReadingPosition() {
+        val scope = ProgressBindingScope(UUID.randomUUID(), UUID.randomUUID())
+        val other = scope.copy(sessionId = UUID.randomUUID())
+        val binding = library().use { library ->
+            val imported = library.stageImport("sample.txt", false) { "First\n\nSecond".byteInputStream() }
+            library.processImport(imported) { false }
+            val document = library.documents().single()
+            library.saveReadingPosition(document, 0)
+            library.stageReadingDraft(document, 1)
+            assertThrows(UserFacingFailure::class.java) { library.bindReadingProgress(document, "0".repeat(64), scope) }
+            assertNull(library.readingProgressBinding(document, scope))
+            library.bindReadingProgress(document, document.fingerprint, scope)
+        }
+        library().use { library ->
+            val document = library.documents().single()
+            assertEquals(binding, library.readingProgressBinding(document, scope))
+            assertEquals(binding, library.bindReadingProgress(document, document.fingerprint, scope))
+            val draft = library.readingDrafts().single()
+            assertEquals(ReadingProgressPreview(ReadingProgressContract.entityId(document.fingerprint),
+                document.fingerprint, 100), library.previewBoundReadingDraft(draft.id, document, binding))
+            assertNull(library.readingProgressBinding(document, other))
+            assertNull(library.readingProgressBinding(document.copy(markdown = true), scope))
+            assertThrows(UserFacingFailure::class.java) { library.bindReadingProgress(document, document.fingerprint, other) }
+            assertTrue(library.unbindReadingProgress(binding))
+            assertThrows(UserFacingFailure::class.java) { library.previewBoundReadingDraft(draft.id, document, binding) }
+            val next = library.bindReadingProgress(document, document.fingerprint, other)
+            assertFalse(library.unbindReadingProgress(binding))
+            assertEquals(next, library.readingProgressBinding(document, other))
+            assertEquals(0, library.readingPosition(document))
+            assertEquals(1, library.readingDrafts().single().ordinal)
+        }
+    }
+
+    @Test fun v5ToV6PreservesDraftAndRejectsChangedPrivateBytes() {
+        val scope = ProgressBindingScope(UUID.randomUUID(), UUID.randomUUID())
+        val id = library().use { library ->
+            val imported = library.stageImport("sample.txt", false) { "Original text".byteInputStream() }
+            library.processImport(imported) { false }
+            val document = library.documents().single()
+            library.stageReadingDraft(document, 0)
+            library.writableDatabase.execSQL("DROP TABLE reading_progress_bindings")
+            library.writableDatabase.version = 5
+            document.id
+        }
+        File(storageRoot, "documents/$id.txt").writeText("Different text")
+        library().use { library ->
+            val document = library.documents().single()
+            assertEquals(6, library.writableDatabase.version)
+            assertEquals(id, library.readingDrafts().single().documentId)
+            assertThrows(UserFacingFailure::class.java) { library.bindReadingProgress(document, document.fingerprint, scope) }
+            assertNull(library.readingProgressBinding(document, scope))
         }
     }
 }

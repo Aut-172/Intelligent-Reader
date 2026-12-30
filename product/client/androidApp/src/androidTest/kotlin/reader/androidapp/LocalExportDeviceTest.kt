@@ -20,7 +20,10 @@ class LocalExportDeviceTest {
     private val deliveryTargets = mutableListOf<Uri>()
 
     private fun library() = LocalLibrary(context, databaseName, storageRoot)
-    private fun deliveryTarget() = Uri.parse("content://reader.androidapp.test.export/${UUID.randomUUID()}")
+    private fun deliveryTarget(path: String = UUID.randomUUID().toString()): Uri {
+        val testPackage = InstrumentationRegistry.getInstrumentation().context.packageName
+        return Uri.parse("content://$testPackage.export/$path")
+    }
 
     @After fun cleanFixture() {
         deliveryTargets.forEach { context.contentResolver.delete(it, null, null) }
@@ -57,7 +60,7 @@ class LocalExportDeviceTest {
             library.processImport(imported) { false }
             library.addNote(library.documents().single(), 0, "Keep this")
             library.stageExport(imported).also {
-                assertTrue(library.setExportTarget(it, Uri.parse("content://reader.androidapp.test.export/reject")))
+                assertTrue(library.setExportTarget(it, deliveryTarget("reject")))
             }
         }
         library().use { it.deliverExport(exportId) }
@@ -132,7 +135,7 @@ class LocalExportDeviceTest {
         }
 
         val exportId = library().use { upgraded ->
-            assertEquals(5, upgraded.writableDatabase.version)
+            assertEquals(6, upgraded.writableDatabase.version)
             assertEquals(listOf(document), upgraded.documents())
             assertTrue(upgraded.blocks(document).any { it.text == "Existing text" })
             assertEquals(listOf(LocalNote(0, "Fixture note")), upgraded.notes(document))

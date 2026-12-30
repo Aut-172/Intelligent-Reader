@@ -3,7 +3,7 @@
     <application>
         <provider
             android:name="reader.androidapp.ExportTestProvider"
-            android:authorities="reader.androidapp.test.export"
+            android:authorities="${applicationId}.export"
             android:exported="true" />
     </application>
 </manifest>

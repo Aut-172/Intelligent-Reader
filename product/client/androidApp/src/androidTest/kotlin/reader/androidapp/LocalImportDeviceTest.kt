@@ -130,7 +130,7 @@ class LocalImportDeviceTest {
             previous.version = oldVersion
         }
         library().use { library ->
-            assertEquals(5, library.writableDatabase.version)
+            assertEquals(6, library.writableDatabase.version)
             assertEquals(document, library.documents().single())
             assertEquals(LocalNote(2, "Fixture note"), library.notes(document).single())
             assertEquals(if (oldVersion >= 2) 2 else null, library.readingPosition(document))
