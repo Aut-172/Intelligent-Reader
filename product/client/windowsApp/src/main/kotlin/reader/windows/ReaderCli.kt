@@ -141,5 +141,10 @@ internal fun demoGateway(loopbackOnly: Boolean = false): Gateway {
         requireNotNull(System.getenv("READER_ACCESS_TOKEN")) { "ACCESS_TOKEN_REQUIRED" }, loopbackOnly)
 }
 
+internal fun documentGateway(): Gateway = Gateway(
+    URI.create(System.getenv("READER_GATEWAY_URL") ?: "http://127.0.0.1:8080"),
+    requireNotNull(System.getenv("READER_ACCESS_TOKEN")) { "ACCESS_TOKEN_REQUIRED" }, loopbackOnly = true, live = true
+)
+
 internal fun databasePath(): Path = System.getenv("READER_LOCAL_DB")?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
     ?: Path.of(System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home"), "IntelligentReader", "reader.db")

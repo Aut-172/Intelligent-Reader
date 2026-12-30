@@ -21,6 +21,7 @@ reader:
     cursor-secret: ${READER_SYNC_CURSOR_SECRET:}
   ai:
     demo-enabled: ${READER_AI_DEMO_ENABLED:false}
+    document-live-enabled: ${READER_AI_DOCUMENT_LIVE_ENABLED:true}
   pilot:
     enabled: ${READER_PILOT_ENABLED:false}
     operator-secret: ${READER_PILOT_OPERATOR_SECRET:}

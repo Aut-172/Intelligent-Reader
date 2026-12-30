@@ -83,7 +83,14 @@ java -jar product/server/target/reader-server-0.1.0-SNAPSHOT.jar
 - 演示服务取消先固化终态，再移除排队任务或尝试中断运行线程。适配器即使迟到返回，答案也不会覆盖 `cancelled`；已完成答案保持不变。此验证不表示真实供应商已停止生成或计费（PV-S09）。
 - `READER_AUDIT_RETENTION_DAYS=0`（默认）不启用审计清理。只有确认保留策略后才设正值；它不决定同步 tombstone 的期限。
 
-本机问答验证：`mvn -o -B -f product/server/pom.xml '-Dtest=AiGatewayLoopbackTest' test`。测试启动临时 PostgreSQL 和随机环回端口，验证合成账号登录、提交问答、SSE 终态和最终结果；不启动桌面应用，也不调用真实模型。手动联调仍需按上文启用网关及桌面，并在启动桌面的同一终端设置短期令牌。无法连接时先检查本机网关和指定端口；`401` 检查令牌，`503 MODEL_NOT_CONFIGURED` 检查服务端演示开关。
+本机模拟问答验证：`mvn -o -B -f product/server/pom.xml '-Dtest=AiGatewayLoopbackTest' test`。测试启动临时 PostgreSQL 和随机环回端口，验证合成账号登录、提交问答、SSE 终态和最终结果；不启动桌面应用，也不调用真实模型。
+
+### Windows 本机真实问答演示
+
+- 预备：JDK 21、PowerShell 7、已构建的 Spring Boot JAR 和 Windows 客户端，以及 `server/target/embedded-pg` 下解包的 PostgreSQL（运行一次 Windows 服务端数据库集成测试即可准备它）。密钥从服务端环境变量 `PACKY_AZURE_API_KEY` 读取，不随演示包分发。
+- 从仓库根目录运行 `pwsh -File product/scripts/start-local-live-demo.ps1 -WindowsApp <新版 IntelligentReader.exe 的绝对路径>`。脚本启动环回数据库和网关、为本次演示登录，再打开桌面。网关通常为 `http://127.0.0.1:8080`，实际以启动提示为准；它是 API，不是网页版。答辩前启动，令牌过期时关闭并重新运行脚本。
+- 导入 [现场问答示例](demo/现场问答示例.md)，顶部搜索框填「备用灯泡」，右侧输入「有几座灯塔需要更换备用灯泡？」。核对摘录后确认；点击回答下方的引用返回原文。清空顶部搜索框时，系统使用问题本身检索；如已配置端侧模型，关键词无命中时也可尝试语义检索。
+- 真实路由默认开启，但仅接受环回配置、有有效会话、逐次确认且不超限的请求；`READER_AI_DOCUMENT_LIVE_ENABLED=false` 可关闭。问答使用 `gpt-6-sol` 的 Responses 接口，需要联网且可能计费。失败不会回退为模拟结果，旧固定样本试点及其预算不变。
 
 真实模型试点尚未放行。`/internal/pilot/readiness`（GET）、`/internal/pilot/preview` 与 `/internal/pilot/run`（POST）是独立于演示 API 的服务端管理员入口，默认关闭，不应经反向代理暴露。它们仅接受环回来源和通过 `X-Pilot-Operator-Secret` 提交的专用操作者密钥；预览固定合成样本，运行还需匹配一次性尝试 ID 和明确确认。
 

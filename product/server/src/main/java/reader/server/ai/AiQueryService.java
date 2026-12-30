@@ -13,6 +13,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
@@ -27,17 +28,25 @@ public class AiQueryService {
     private final ModelAdapter adapter;
     private final ObjectMapper mapper;
     private final boolean demoEnabled;
+    private final DocumentResponsesAdapter liveAdapter;
     private final Clock clock = Clock.systemUTC();
     private final ThreadPoolExecutor executor = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(32), new ThreadPoolExecutor.AbortPolicy());
     private final Map<UUID, FutureTask<Void>> tasks = new ConcurrentHashMap<>();
 
+    @Autowired
     public AiQueryService(AiResultRepository repository, ModelAdapter adapter, ObjectMapper mapper,
-                          @Value("${reader.ai.demo-enabled:false}") boolean demoEnabled) {
+                          @Value("${reader.ai.demo-enabled:false}") boolean demoEnabled,
+                          DocumentResponsesAdapter liveAdapter) {
         this.repository = repository;
         this.adapter = adapter;
         this.mapper = mapper;
         this.demoEnabled = demoEnabled;
+        this.liveAdapter = liveAdapter;
+    }
+
+    AiQueryService(AiResultRepository repository, ModelAdapter adapter, ObjectMapper mapper, boolean demoEnabled) {
+        this(repository, adapter, mapper, demoEnabled, null);
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -56,7 +65,9 @@ public class AiQueryService {
     }
 
     public AiResultRepository.QueryRow create(String account, String key, EvidenceValidator.ValidatedQuery request) {
-        if (!demoEnabled) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "MODEL_NOT_CONFIGURED");
+        if (request.live() ? liveAdapter == null || !liveAdapter.isReady() : !demoEnabled) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "MODEL_NOT_CONFIGURED");
+        }
         if (account.length() > 255 || key == null || key.isBlank() || key.length() > 128
                 || !key.matches("[A-Za-z0-9_-]+")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_IDEMPOTENCY_KEY");
@@ -107,7 +118,7 @@ public class AiQueryService {
     private void generate(UUID id, EvidenceValidator.ValidatedQuery request) {
         if (!repository.start(id)) return;
         try {
-            Map<String, Object> result = adapter.generate(request);
+            Map<String, Object> result = request.live() ? liveAdapter.generate(request) : adapter.generate(request);
             repository.complete(id, mapper.writeValueAsString(result));
         } catch (Exception exception) {
             repository.fail(id, "GENERATION_FAILED");

@@ -24,6 +24,10 @@ final class PilotResponsesCodec {
                 || !request.tools().isEmpty() || request.maxOutputTokens() != SyntheticPilotBudget.MAX_OUTPUT_TOKENS) {
             throw new IllegalArgumentException("Unsupported pilot request policy");
         }
+        return encodeAnswerRequest(request, "reader_pilot_answer");
+    }
+
+    byte[] encodeAnswerRequest(SyntheticPilot.Request request, String schemaName) throws JsonProcessingException {
         var input = mapper.createObjectNode().put("question", request.question());
         var evidence = input.putArray("evidence");
         for (var excerpt : request.evidence()) {
@@ -33,7 +37,7 @@ final class PilotResponsesCodec {
                 .put("input", mapper.writeValueAsString(input)).put("max_output_tokens", request.maxOutputTokens())
                 .put("store", false).put("background", false).put("stream", false);
         wire.putArray("tools");
-        wire.putObject("text").putObject("format").put("type", "json_schema").put("name", "reader_pilot_answer")
+        wire.putObject("text").putObject("format").put("type", "json_schema").put("name", schemaName)
                 .put("strict", true).set("schema", reader.readTree(request.answerSchema()));
         return mapper.writeValueAsBytes(wire);
     }

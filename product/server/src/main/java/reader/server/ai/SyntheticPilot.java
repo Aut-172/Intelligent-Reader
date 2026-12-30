@@ -10,7 +10,7 @@ import java.util.UUID;
 final class SyntheticPilot {
     static final String MODEL = "gpt-6-sol";
     private static final String INSTRUCTIONS = "Use only the supplied evidence. Return the answer and its supporting evidence IDs.";
-    private static final String ANSWER_SCHEMA = """
+    static final String ANSWER_SCHEMA = """
             {"type":"object","properties":{"answer":{"type":"string"},
             "citationRefs":{"type":"array","items":{"type":"string"}}},
             "required":["answer","citationRefs"],"additionalProperties":false}
@@ -62,7 +62,7 @@ final class SyntheticPilot {
             return Result.fallback(Status.BUDGET_BLOCKED);
         }
         try {
-            return checkedAnswer(transport.send(preview.request()), preview.request().evidence());
+            return checkedAnswer(transport.send(preview.request()), preview.request().evidence(), true);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             return Result.fallback(Status.MODEL_UNAVAILABLE);
@@ -71,12 +71,12 @@ final class SyntheticPilot {
         }
     }
 
-    private static Result checkedAnswer(JsonNode output, List<Excerpt> evidence) {
+    static Result checkedAnswer(JsonNode output, List<Excerpt> evidence, boolean requireCitation) {
         if (output == null || !output.isObject() || output.size() != 2) return Result.fallback(Status.INVALID_OUTPUT);
         JsonNode answer = output.path("answer");
         JsonNode citations = output.path("citationRefs");
         if (!answer.isTextual() || answer.textValue().isBlank() || answer.textValue().length() > 4000
-                || !citations.isArray() || citations.isEmpty() || citations.size() > evidence.size()) {
+                || !citations.isArray() || (requireCitation && citations.isEmpty()) || citations.size() > evidence.size()) {
             return Result.fallback(Status.INVALID_OUTPUT);
         }
         var references = new LinkedHashSet<String>();

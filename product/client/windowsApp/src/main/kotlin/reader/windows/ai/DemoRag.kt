@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import reader.windows.local.Block
 import reader.windows.local.Document
 import reader.windows.local.LocalLibrary
+import reader.windows.local.SearchHit
 import java.io.IOException
 import java.net.URI
 import java.net.http.HttpClient
@@ -35,7 +36,8 @@ internal data class Answer(val text: String, val citations: List<Citation>) {
     }
 }
 
-internal class DemoRag(private val library: LocalLibrary, private val gateway: Gateway) {
+internal class DemoRag(private val library: LocalLibrary, private val gateway: Gateway,
+    private val semanticFallback: (String, String?) -> List<SearchHit> = { _, _ -> emptyList() }) {
     fun ask(documentId: String, searchPhrase: String, question: String,
         onAccepted: (String) -> Unit = {}, approve: (Evidence) -> Boolean): Answer? =
         askWithScope(documentId, searchPhrase, question, 1, onAccepted) { approve(it.single()) }
@@ -47,7 +49,8 @@ internal class DemoRag(private val library: LocalLibrary, private val gateway: G
     private fun askWithScope(documentId: String?, searchPhrase: String, question: String, maxSnippets: Int,
         onAccepted: (String) -> Unit, approve: (List<Evidence>) -> Boolean): Answer? {
         require(question.isNotBlank() && question.length <= 600) { "INVALID_QUESTION" }
-        val evidence = library.search(searchPhrase, documentId, 100).asSequence().mapNotNull { hit ->
+        val hits = library.search(searchPhrase, documentId, 100).ifEmpty { semanticFallback(searchPhrase, documentId) }
+        val evidence = hits.asSequence().mapNotNull { hit ->
             val source = hit.block.text
             if (source.length <= 16) return@mapNotNull null
             val center = source.indexOf(searchPhrase.trim(), ignoreCase = true).coerceAtLeast(0)
@@ -84,7 +87,7 @@ internal class DemoRag(private val library: LocalLibrary, private val gateway: G
     }
 }
 
-internal class Gateway(server: URI, private val token: String, loopbackOnly: Boolean = false) {
+internal class Gateway(server: URI, private val token: String, loopbackOnly: Boolean = false, private val live: Boolean = false) {
     private val mapper = ObjectMapper()
     private val client: HttpClient
     private val endpoint: URI
@@ -106,14 +109,16 @@ internal class Gateway(server: URI, private val token: String, loopbackOnly: Boo
         require(evidence.size in 1..3 && evidence.sumOf { it.text.length } <= 600) { "EVIDENCE_LIMIT" }
         val key = UUID.randomUUID().toString()
         val versions = evidence.map { it.version }.distinct()
+        val policy = if (live) "packy-document-v1" else "demo-v1"
+        val provider = if (live) "packy" else "demo"
         val body = mapOf(
             "query" to question, "taskType" to "question_answering", "outputSchemaVersion" to "1", "clientRequestId" to key,
             "evidencePackage" to mapOf(
-                "schemaVersion" to "1", "policyVersion" to "demo-v1", "documentVersionRefs" to versions,
+                "schemaVersion" to "1", "policyVersion" to policy, "documentVersionRefs" to versions,
                 "snippets" to evidence.map { mapOf("evidenceId" to it.evidenceId, "documentVersionRef" to it.version,
                     "text" to it.text, "locatorRef" to it.locator) },
-                "consentProof" to mapOf("granted" to true, "revoked" to false, "purpose" to "ai_query", "provider" to "demo",
-                    "policyVersion" to "demo-v1", "documentVersionRefs" to versions, "expiresAt" to Instant.now().plusSeconds(120).toString())
+                "consentProof" to mapOf("granted" to true, "revoked" to false, "purpose" to "ai_query", "provider" to provider,
+                    "policyVersion" to policy, "documentVersionRefs" to versions, "expiresAt" to Instant.now().plusSeconds(120).toString())
             )
         )
         val created = client.send(request(endpoint, "application/json").header("Idempotency-Key", key)
@@ -134,14 +139,18 @@ internal class Gateway(server: URI, private val token: String, loopbackOnly: Boo
         } finally {
             if (!stream.isDone) stream.cancel(true)
         }
-        repeat(12) { attempt ->
+        val pollAttempts = if (live) 55 else 12
+        repeat(pollAttempts) { attempt ->
             val response = client.send(request(result, "application/json").GET().build(), HttpResponse.BodyHandlers.ofString())
             check(response.statusCode() == 200) { "AI_RESULT_FAILED_${response.statusCode()}" }
             val snapshot = mapper.readTree(response.body())
             check(snapshot.path("queryId").asText() == id) { "AI_RESULT_MISMATCH" }
             when (snapshot.path("status").textValue()) {
-                "completed" -> return snapshot.path("answerSchema")
-                "pending", "running" -> if (attempt < 11) {
+                "completed" -> return snapshot.path("answerSchema").also { answer ->
+                    check(!live || answer.path("modelProfileRef").asText() == "gpt-6-sol" &&
+                        answer.path("promptVersion").asText() == policy) { "AI_MODEL_MISMATCH" }
+                }
+                "pending", "running" -> if (attempt < pollAttempts - 1) {
                     val seconds = response.headers().firstValue("Retry-After").orElse("1").toLongOrNull()?.coerceIn(1, 3) ?: 1
                     Thread.sleep(seconds * 1000)
                 }

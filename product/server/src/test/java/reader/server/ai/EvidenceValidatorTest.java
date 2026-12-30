@@ -31,7 +31,23 @@ class EvidenceValidatorTest {
 
     @Test
     void acceptsBoundedExplicitDemoConsent() throws Exception {
-        assertEquals("req-1", validator.validate(request()).clientRequestId());
+        var demo = validator.validate(request());
+        assertEquals("req-1", demo.clientRequestId());
+        assertEquals(0, demo.liveExcerpts().size());
+    }
+
+    @Test
+    void realDocumentPolicyRequiresMatchingProviderAndKeepsOnlyConfirmedExcerpts() throws Exception {
+        var query = request();
+        var evidence = (ObjectNode) query.path("evidencePackage");
+        evidence.put("policyVersion", EvidenceValidator.LIVE_POLICY);
+        var proof = (ObjectNode) evidence.path("consentProof");
+        assertThrows(ResponseStatusException.class, () -> validator.validate(query));
+        proof.put("policyVersion", EvidenceValidator.LIVE_POLICY).put("provider", "packy");
+        var validated = validator.validate(query);
+        assertEquals(java.util.List.of(new SyntheticPilot.Excerpt("ev-1", "short excerpt")), validated.liveExcerpts());
+        proof.put("granted", false);
+        assertThrows(ResponseStatusException.class, () -> validator.validate(query));
     }
 
     @Test

@@ -459,7 +459,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         chatHistory.background = ReaderPalette.background
         chatHistory.foreground = ReaderPalette.ink
         chatHistory.border = EmptyBorder(10, 10, 10, 10)
-        chatPanel.add(JLabel("本地问答").apply {
+        chatPanel.add(JLabel("智能问答").apply {
             font = ReaderPalette.interfaceFont.deriveFont(Font.BOLD, 18f)
             foreground = ReaderPalette.ink
             border = EmptyBorder(14, 14, 6, 14)
@@ -476,7 +476,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             ask.addActionListener { submitChatQuestion() }
             add(ask)
             add(cancelDemoButton)
-            add(JButton("真实问答试点（固定样本）").apply {
+            if (!offlineDemo && System.getenv("READER_ALLOW_LIVE_PILOT") == "true") add(JButton("连接诊断（固定样本）").apply {
                 styleButton(this)
                 isEnabled = !offlineDemo && System.getenv("READER_ALLOW_LIVE_PILOT") == "true"
                 toolTipText = "仅发送固定合成样本；不使用上方输入、文档或本地检索结果"
@@ -512,11 +512,8 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             chatHistory.append("\n请先选择书架中的文档。\n")
             return
         }
-        if (System.getenv("READER_ALLOW_DEMO_AI") != "true") {
-            chatHistory.append("\n问答未启用：请由演示环境显式开启问答开关。\n")
-            return
-        }
-        askDemoWithInputs(document, question, question, chatAcross.isSelected)
+        val keyword = query.text.trim().ifEmpty { question }
+        askDocumentWithInputs(document, keyword, question, chatAcross.isSelected)
     }
 
     private fun startLivePilot(button: JButton) {
@@ -729,7 +726,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         if (selected() == document) read(document, choice.ordinal)
     }
 
-    private fun askDemoWithInputs(document: Document, phrase: String, question: String, allBooks: Boolean) {
+    private fun askDocumentWithInputs(document: Document, phrase: String, question: String, allBooks: Boolean) {
         if (loading) return
         if (phrase.length !in 1..200 || question.length !in 1..600) {
             chatHistory.append("问题最多 200 字（同时用于本地证据检索）。\n")
@@ -741,15 +738,25 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         chatSources.repaint()
         demoQuery = null
         cancelDemoButton.isEnabled = false
+        val model = modelsSelected ?: System.getProperty("jpackage.app-path")?.let { Path.of(it).parent }
+            ?.resolve("app/semantic-model")?.takeIf { Files.isDirectory(it) }
         load { library ->
             val titles = library.documents().associate { it.id to it.title }
-            val rag = DemoRag(library, demoGateway(loopbackOnly = true))
+            val rag = DemoRag(library, documentGateway()) { _, scope ->
+                if (model == null) emptyList() else {
+                    val index = database.resolveSibling("${database.fileName}.semantic.db")
+                    SemanticSearch.open(database, model, index).use { semantic ->
+                        semantic.indexCurrent(scope)
+                        semantic.search(question, scope, 20).map { SearchHit(it.documentId, it.version, it.block) }
+                    }
+                }
+            }
             val accepted: (String) -> Unit = { id ->
                 SwingUtilities.invokeLater {
                     if (window.isDisplayable) {
                         demoQuery = DemoQueryState(id)
                         cancelDemoButton.isEnabled = true
-                        status.text = "本地演示网关已接收问答。"
+                        status.text = "本机网关已接收问答，正在等待模型回答。"
                     }
                 }
             }
@@ -758,7 +765,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                 val preview = excerpts.joinToString("\n\n") { "${titles[it.documentId] ?: "本地来源"}：\n${it.text}" }
                 SwingUtilities.invokeAndWait {
                     if (window.isDisplayable) approved = JOptionPane.showConfirmDialog(window,
-                        demoText("仅将以下问题和证据发送至本机演示网关，不调用外部模型。文档名留在本机。\n\n问题：\n$question\n\n$preview"),
+                        demoText("同意后，本机网关会把以下问题和摘录发送到 cf.api.fan 进行真实问答，可能产生费用。不会发送文件、文件名或索引。\n\n问题：\n$question\n\n$preview"),
                         "确认发送证据", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE) == JOptionPane.YES_OPTION
                 }
                 approved
@@ -772,16 +779,18 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             val message = when {
                 active?.cancelStatus == "cancelled" || failure.message == "AI_QUERY_CANCELLED" -> "本轮问答已取消。"
                 active?.cancelPending == true || active?.cancellationUnconfirmed == true -> "问答结束，取消状态未确认。"
-                else -> "本地演示问答未完成，请检查网关和访问配置。"
+                failure.message == "ACCESS_TOKEN_REQUIRED" -> "未连接本机问答网关，请用本机演示启动脚本打开应用。"
+                failure.message == "AI_CREATE_FAILED_503" -> "真实模型未配置，请检查本机网关的密钥和设置。"
+                else -> "真实问答未完成，请检查本机网关和网络连接后重试。"
             }
             chatHistory.append("$message\n")
         }) { answer ->
             demoQuery?.finish()
             cancelDemoButton.isEnabled = false
             if (answer == null) {
-                chatHistory.append("没有发送：未找到适用证据，或未确认发送。\n")
+                chatHistory.append("未发送：未确认，或未找到证据。可在顶部搜索框填入原文关键词后重试。\n")
             } else if (window.isDisplayable) {
-                chatHistory.append("本地演示回答（非真实模型）：\n${answer.text}\n")
+                chatHistory.append("智能回答：\n${answer.text}\n")
                 val sources = answer.citations.mapNotNull { citation ->
                     val evidence = citation.evidence?.takeIf { citation.status == CitationStatus.VERIFIED }
                         ?: return@mapNotNull null
@@ -826,7 +835,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         cancelDemoButton.isEnabled = false
         status.text = "正在请求取消问答。"
         object : SwingWorker<String, Nothing>() {
-            override fun doInBackground(): String = demoGateway(loopbackOnly = true).cancel(active.id)
+            override fun doInBackground(): String = documentGateway().cancel(active.id)
 
             override fun done() {
                 val result = runCatching { get() }

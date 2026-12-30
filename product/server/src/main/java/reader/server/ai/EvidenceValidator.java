@@ -6,7 +6,9 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
@@ -15,6 +17,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Component
 public final class EvidenceValidator {
+    static final String LIVE_POLICY = "packy-document-v1";
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9_-]{1,128}");
     private static final Pattern HASH = Pattern.compile("[a-f0-9]{64}");
     private final Clock clock;
@@ -36,12 +39,15 @@ public final class EvidenceValidator {
         if (!ID.matcher(requestId).matches()) invalid("INVALID_REQUEST");
         JsonNode evidence = root.path("evidencePackage");
         fields(evidence, "schemaVersion", "policyVersion", "documentVersionRefs", "snippets", "consentProof");
+        String policy = text(evidence, "policyVersion", 1, 32);
+        boolean live = LIVE_POLICY.equals(policy);
         if (!"1".equals(text(evidence, "schemaVersion", 1, 8))
-                || !"demo-v1".equals(text(evidence, "policyVersion", 1, 32))) invalid("UNSUPPORTED_POLICY");
+                || (!live && !"demo-v1".equals(policy))) invalid("UNSUPPORTED_POLICY");
         Set<String> versions = hashes(evidence.path("documentVersionRefs"));
         JsonNode snippets = evidence.path("snippets");
         if (!snippets.isArray() || snippets.isEmpty() || snippets.size() > 3) invalid("EVIDENCE_LIMIT");
         Set<String> ids = new HashSet<>();
+        var excerpts = new ArrayList<SyntheticPilot.Excerpt>();
         int total = 0;
         for (JsonNode snippet : snippets) {
             fields(snippet, "evidenceId", "documentVersionRef", "text", "locatorRef");
@@ -55,6 +61,7 @@ public final class EvidenceValidator {
                 invalid("INVALID_EVIDENCE");
             }
             total += excerpt.length();
+            if (live) excerpts.add(new SyntheticPilot.Excerpt(id, excerpt));
         }
         if (total > 600) invalid("EVIDENCE_LIMIT");
         JsonNode proof = evidence.path("consentProof");
@@ -62,19 +69,20 @@ public final class EvidenceValidator {
         if (!proof.path("granted").isBoolean() || !proof.path("granted").booleanValue()
                 || !proof.path("revoked").isBoolean() || proof.path("revoked").booleanValue()
                 || !"ai_query".equals(text(proof, "purpose", 1, 32))
-                || !"demo".equals(text(proof, "provider", 1, 32))
-                || !"demo-v1".equals(text(proof, "policyVersion", 1, 32))
+                || !(live ? "packy" : "demo").equals(text(proof, "provider", 1, 32))
+                || !policy.equals(text(proof, "policyVersion", 1, 32))
                 || !versions.equals(hashes(proof.path("documentVersionRefs")))) invalid("CONSENT_REQUIRED");
+        Instant expiry;
         try {
-            Instant expiry = Instant.parse(text(proof, "expiresAt", 1, 40));
+            expiry = Instant.parse(text(proof, "expiresAt", 1, 40));
             if (!expiry.isAfter(clock.instant()) || expiry.isAfter(clock.instant().plusSeconds(900))) invalid("CONSENT_EXPIRED");
         } catch (java.time.format.DateTimeParseException exception) {
-            invalid("CONSENT_REQUIRED");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "CONSENT_REQUIRED");
         }
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256")
                     .digest(root.toString().getBytes(StandardCharsets.UTF_8));
-            return new ValidatedQuery(query, requestId, Set.copyOf(ids), digest);
+            return new ValidatedQuery(query, requestId, Set.copyOf(ids), digest, List.copyOf(excerpts), expiry);
         } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException("SHA-256 unavailable", exception);
         }
@@ -110,5 +118,11 @@ public final class EvidenceValidator {
     }
 
     public record ValidatedQuery(String question, String clientRequestId, Set<String> evidenceIds,
-                                 byte[] requestDigest) { }
+                                 byte[] requestDigest, List<SyntheticPilot.Excerpt> liveExcerpts, Instant consentExpiry) {
+        ValidatedQuery(String question, String clientRequestId, Set<String> evidenceIds, byte[] requestDigest) {
+            this(question, clientRequestId, evidenceIds, requestDigest, List.of(), Instant.EPOCH);
+        }
+
+        boolean live() { return !liveExcerpts.isEmpty(); }
+    }
 }

@@ -35,11 +35,17 @@ final class PackyPilotTransport implements SyntheticPilot.Transport {
     @Override
     public JsonNode send(SyntheticPilot.Request request) throws IOException, InterruptedException {
         if (!SyntheticPilot.isApprovedSample(request)) throw new IOException("Pilot sample is not allowlisted");
-        var outbound = HttpRequest.newBuilder(ENDPOINT).timeout(TIMEOUT)
+        return sendEncoded(codec, exchange, credential, codec.encode(request), TIMEOUT);
+    }
+
+    static JsonNode sendEncoded(PilotResponsesCodec codec, Exchange exchange, String credential, byte[] payload,
+                                Duration timeout) throws IOException, InterruptedException {
+        if (!hasBearerSyntax(credential)) throw new IOException("Responses credential unavailable");
+        var outbound = HttpRequest.newBuilder(ENDPOINT).timeout(timeout)
                 .header("Authorization", "Bearer " + credential)
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofByteArray(codec.encode(request))).build();
+                .POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build();
         var response = exchange.sendOnce(outbound);
         try (var body = response.body()) {
             if (!ENDPOINT.equals(response.uri()) || response.statusCode() != 200) {
