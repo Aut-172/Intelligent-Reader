@@ -99,6 +99,30 @@ class LocalLibraryTest {
         assertNull(library.position(document.id))
     }
 
+    @Test fun deletesOnlyTheConfirmedLocalNoteWithoutMovingTheReadingPosition() {
+        val library = LocalLibrary(database)
+        val path = root.resolve("notes-to-delete.txt").apply { writeText("First block\n\nSecond block") }
+        val document = library.import(path)
+        assertTrue(library.processNext())
+        val original = library.saveNote(document.id, document.version, 0, "First note")
+        val retained = library.saveNote(document.id, document.version, 1, "Other note")
+        library.savePosition(document.id, document.version, 1)
+        val edited = library.editNote(document.id, original, "Concurrent change")
+        assertEquals("NOTE_CHANGED_REFRESH", assertFailsWith<IllegalArgumentException> {
+            library.deleteNote(document.id, original)
+        }.message)
+        assertEquals(listOf(edited, retained), library.notes(document.id))
+        assertEquals("NOTE_CHANGED_REFRESH", assertFailsWith<IllegalArgumentException> {
+            library.deleteNote(document.id, edited.copy(ordinal = 1))
+        }.message)
+        library.deleteNote(document.id, edited)
+        assertEquals(listOf(retained), LocalLibrary(database).notes(document.id))
+        assertEquals(1, library.position(document.id)?.ordinal)
+        assertEquals("NOTE_CHANGED_REFRESH", assertFailsWith<IllegalArgumentException> {
+            library.deleteNote(document.id, edited)
+        }.message)
+    }
+
     @Test fun noteNavigationRejectsReplacedVersions() {
         val library = LocalLibrary(database)
         val path = root.resolve("versions.txt").apply { writeText("First version") }
@@ -107,6 +131,9 @@ class LocalLibraryTest {
         val note = library.saveNote(document.id, document.version, 0, "Old anchor")
         path.writeText("Replacement version")
         library.import(path, document.id)
+        assertEquals("NOTE_CHANGED_REFRESH", assertFailsWith<IllegalArgumentException> {
+            library.deleteNote(document.id, note)
+        }.message)
         assertEquals("NOTE_CHANGED_REFRESH", assertFailsWith<IllegalArgumentException> {
             library.requireCurrentNote(document.id, document.version, note)
         }.message)

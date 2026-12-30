@@ -179,6 +179,15 @@ class LocalLibrary(database: Path, private val clock: Clock = Clock.systemUTC())
         }
     }
 
+    internal fun deleteNote(documentId: String, expected: Note) {
+        require(!expected.stale) { "NOTE_CHANGED_REFRESH" }
+        storage.write { db ->
+            require(db.execute("""DELETE FROM note WHERE id=? AND version_hash=? AND ordinal=? AND body=?
+                AND EXISTS (SELECT 1 FROM document WHERE id=? AND current_hash=note.version_hash)""",
+                expected.id, expected.version, expected.ordinal, expected.text, documentId) == 1) { "NOTE_CHANGED_REFRESH" }
+        }
+    }
+
     fun savePosition(documentId: String, version: String, ordinal: Int) = storage.write { db ->
         require(db.execute("""INSERT INTO reading_state(document_id,version_hash,ordinal) SELECT ?,?,?
             FROM document d JOIN content_block b ON b.version_hash=d.current_hash

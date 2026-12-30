@@ -110,6 +110,11 @@ private class DesktopReader {
             load { library -> library.notes(document.id).filter { !it.stale && it.version == document.version } }
                 .then { notes -> editNote(document, notes) }
         }
+        button("Delete note", actions) deleteNote@{
+            val document = selected() ?: return@deleteNote
+            load { library -> library.notes(document.id).filter { !it.stale && it.version == document.version } }
+                .then { notes -> deleteNote(document, notes) }
+        }
         button("Go to note", actions) goToNote@{
             val document = displayedDocument?.takeIf { it == selected() } ?: run {
                 status.text = "Open a document to view its notes."
@@ -343,6 +348,20 @@ private class DesktopReader {
         val choice = JOptionPane.showInputDialog(window, "Select a note to open its block:", "Go to note",
             JOptionPane.PLAIN_MESSAGE, null, choices, choices.first()) as? NoteChoice ?: return
         if (selected() == document && displayedDocument == document) read(document, choice.note.ordinal, note = choice.note)
+    }
+
+    private fun deleteNote(document: Document, notes: List<Note>) {
+        if (notes.isEmpty()) {
+            status.text = "No notes to delete for the current version."
+            return
+        }
+        val choices = notes.map(::NoteChoice).toTypedArray()
+        val choice = JOptionPane.showInputDialog(window, "Select a local note to delete:", "Delete note",
+            JOptionPane.PLAIN_MESSAGE, null, choices, choices.first()) as? NoteChoice ?: return
+        if (JOptionPane.showConfirmDialog(window, "Permanently delete this local note?\n\n$choice",
+                "Confirm note deletion", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION) return
+        if (selected() != document) return
+        load({ library -> library.deleteNote(document.id, choice.note) }).then { read(document, choice.note.ordinal) }
     }
 
     private fun chooseImport(replace: Document? = null) {
