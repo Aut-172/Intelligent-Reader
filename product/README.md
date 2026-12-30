@@ -174,7 +174,7 @@ API 35 模拟器已通过合成多页 PDF 专项：隔离服务逐页提取、�
 
 同一脚本另支持 `-FaultScenario Revocation`、`Tombstone` 或 `Epoch`（不可与 `-CrossPlatform` 同用）。API 35 模拟器和隔离 Spring/PostgreSQL 验证了撤权后拒绝发送、保留未确认请求，删除后拒绝旧写和新排队，以及纪元切换后重开保留历史和本机续读、将旧请求标为待重基且不自动重发（PV-A49）。纪元切换不是实际长期离线或生产恢复演练。
 
-`mvn -f product/server/pom.xml -Dtest=ShortNoteConflictSyncTest test` 验证两会话对同一合成短笔记并发修改：冲突拒绝旧写、不自动产生副本，显式写入另一实体可保留两份正文（PV-S22）。双端段落锚点与可查看的冲突副本方案见 [RD-09](../docs/开发追踪/01-产品开发决策记录.md#rd-09一期笔记同步与段落冲突副本)。
+`mvn -f product/server/pom.xml -Dtest=ShortNoteConflictSyncTest test` 验证合成短笔记合同（PV-S22）：V1 冲突拒绝旧写；V2 的同锚点旧编辑可另存服务端冲突记录，重放不重复，原笔记不被覆盖。双端共享合同只为 TXT/Markdown 的精确版本、解析模式和段落序号建立匹配。Windows 与 Android 本地适配只校验和返回匹配结果，不自动绑定、不改写本机笔记，也未接通网络或冲突列表。详情见 [RD-09](../docs/开发追踪/01-产品开发决策记录.md#rd-09一期笔记同步与段落冲突副本)。
 
 长段落的命中若离段首较远，Android 打开结果时显示命中附近片段并高亮；点按原段落仍从段首阅读，笔记和续读锚点不变（PV-A38）。
 
