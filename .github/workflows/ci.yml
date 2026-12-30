@@ -50,6 +50,23 @@ jobs:
       - name: Smoke test the offline demo distribution
         shell: pwsh
         run: ./product/scripts/test-windows-demo.ps1
+      - name: Build and validate the portable Windows app image
+        id: portable
+        shell: pwsh
+        run: |
+          $root = 'product/client/windowsApp/build/package'
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          $folder = ./product/scripts/package-windows-app.ps1 -OutputRoot $root
+          "folder=$folder" >> $env:GITHUB_OUTPUT
+      - name: Save Windows portable app
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: reader-windows-portable
+          path: ${{ steps.portable.outputs.folder }}/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
       - name: Save Windows development distribution
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f

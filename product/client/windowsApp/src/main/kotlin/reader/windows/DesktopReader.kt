@@ -17,6 +17,7 @@ import java.awt.GridLayout
 import java.awt.Insets
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
+import java.nio.file.Path
 import javax.swing.BorderFactory
 import javax.swing.BoxLayout
 import javax.swing.DefaultListCellRenderer
@@ -50,10 +51,16 @@ private object ReaderPalette {
     val readingFont = Font("Serif", Font.PLAIN, 19)
 }
 
-internal fun openDesktopReader() = SwingUtilities.invokeLater { DesktopReader().show() }
+internal fun openDesktopReader(mode: DesktopLaunchMode = DesktopLaunchMode.LIBRARY) = SwingUtilities.invokeLater {
+    try {
+        DesktopReader(mode.database(), mode == DesktopLaunchMode.OFFLINE_DEMO).show()
+    } catch (_: Exception) {
+        showDesktopStartupError()
+    }
+}
 
-private class DesktopReader {
-    private val window = JFrame("Intelligent Reader — Local workspace")
+private class DesktopReader(private val database: Path, private val offlineDemo: Boolean) {
+    private val window = JFrame(if (offlineDemo) "Intelligent Reader — Offline demo" else "Intelligent Reader — Local workspace")
     private val list = JList<String>().apply { selectionMode = ListSelectionModel.SINGLE_SELECTION }
     private val content = JTextArea().apply { isEditable = false; lineWrap = true; wrapStyleWord = true }
     private val status = JLabel("Opening local library…")
@@ -208,12 +215,14 @@ private class DesktopReader {
             load { library -> library.notes(document.id).filter { !it.stale && it.version == document.version } }
                 .then { notes -> goToNote(document, notes) }
         }
-        button("Demo ask", actions) { selected()?.let(::askDemo) }
-        cancelDemoButton = JButton("Cancel demo query").also { control ->
-            styleButton(control)
-            control.isEnabled = false
-            control.addActionListener { cancelDemoQuery() }
-            actions.add(control)
+        if (!offlineDemo) {
+            button("Demo ask", actions) { selected()?.let(::askDemo) }
+            cancelDemoButton = JButton("Cancel demo query").also { control ->
+                styleButton(control)
+                control.isEnabled = false
+                control.addActionListener { cancelDemoQuery() }
+                actions.add(control)
+            }
         }
         button("Replace version", actions) { selected()?.let(::chooseImport) }
         button("Export notes", actions) exportNotes@{
@@ -759,7 +768,7 @@ private class DesktopReader {
             buttons.forEach { it.isEnabled = false }
             list.isEnabled = false
             object : SwingWorker<T, Nothing>() {
-                override fun doInBackground(): T = operation(LocalLibrary(databasePath()))
+                override fun doInBackground(): T = operation(LocalLibrary(database))
                 override fun done() {
                     loading = false
                     buttons.forEach { it.isEnabled = true }
