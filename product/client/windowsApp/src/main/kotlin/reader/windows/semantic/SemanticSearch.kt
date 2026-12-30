@@ -24,8 +24,11 @@ class SemanticSearch private constructor(
     private data class Anchor(val documentId: String, val version: String, val ordinal: Int)
     private data class Passage(val anchor: Anchor, val heading: String?, val text: String)
 
-    fun indexCurrent(): Int {
-        val current = library.documents().flatMap { document ->
+    fun indexCurrent(documentId: String? = null): Int {
+        require(documentId == null || documentId.isNotBlank()) { "INVALID_SEMANTIC_SEARCH" }
+        val documents = library.documents()
+        val versions = documents.associate { it.id to it.version }
+        val current = documents.filter { documentId == null || it.id == documentId }.flatMap { document ->
             library.blocks(document.id).map { block ->
                 Passage(Anchor(document.id, document.version, block.ordinal), block.heading, block.text)
             }
@@ -34,8 +37,22 @@ class SemanticSearch private constructor(
         val wanted = current.mapTo(mutableSetOf()) { it.anchor }
         return connection { database ->
             val indexed = entries(database).mapTo(mutableSetOf()) { it.first }
-            var added = 0
-            current.filter { it.anchor !in indexed }.forEach { passage ->
+            val expired = indexed.filter { anchor ->
+                versions[anchor.documentId] != anchor.version ||
+                    ((documentId == null || anchor.documentId == documentId) && anchor !in wanted)
+            }
+            val missing = current.filter { it.anchor !in indexed }
+            require(indexed.size - expired.size + missing.size <= MAX_BLOCKS) { "SEMANTIC_INDEX_LIMIT" }
+            database.prepareStatement("DELETE FROM embedding WHERE document_id=? AND version=? AND ordinal=?").use { statement ->
+                expired.forEach { anchor ->
+                    statement.setString(1, anchor.documentId)
+                    statement.setString(2, anchor.version)
+                    statement.setInt(3, anchor.ordinal)
+                    statement.addBatch()
+                }
+                statement.executeBatch()
+            }
+            missing.forEach { passage ->
                 val text = listOfNotNull(passage.heading, passage.text).joinToString("\n").take(16_000)
                 val vector = model.passage(text)
                 database.prepareStatement(
@@ -47,18 +64,8 @@ class SemanticSearch private constructor(
                     statement.setBytes(4, encode(vector))
                     statement.executeUpdate()
                 }
-                added++
             }
-            database.prepareStatement("DELETE FROM embedding WHERE document_id=? AND version=? AND ordinal=?").use { statement ->
-                (indexed - wanted).forEach { anchor ->
-                    statement.setString(1, anchor.documentId)
-                    statement.setString(2, anchor.version)
-                    statement.setInt(3, anchor.ordinal)
-                    statement.addBatch()
-                }
-                statement.executeBatch()
-            }
-            added
+            missing.size
         }
     }
 

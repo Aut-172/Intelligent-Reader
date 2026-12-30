@@ -988,12 +988,15 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             status.text = "请输入 1–256 字的语义检索问题。"
             return
         }
-        val scope = if (searchAll.isSelected) null else selected()?.id
+        val scope = if (searchAll.isSelected) null else selected()?.id ?: run {
+            status.text = "请先选择当前文档，或启用跨文档检索。"
+            return
+        }
         val model = modelsSelected ?: semanticModelFolder() ?: return
         val index = database.resolveSibling("${database.fileName}.semantic.db")
         load {
             SemanticSearch.open(database, model, index).use { service ->
-                service.indexCurrent()
+                service.indexCurrent(scope)
                 service.search(phrase, scope).map { SearchHit(it.documentId, it.version, it.block) }
             }
         }.then(onFailure = {

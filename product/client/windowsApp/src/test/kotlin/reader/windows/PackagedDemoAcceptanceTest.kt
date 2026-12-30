@@ -37,7 +37,9 @@ class PackagedDemoAcceptanceTest {
         while (library.processNext()) Unit
         val question = "怎样让传感节点更久不用换电池"
         SemanticSearch.open(database, packageRoot.resolve("windowsApp/app/semantic-model"), fixture.resolve("semantic.db")).use { search ->
-            assertTrue(search.indexCurrent() >= 2)
+            assertTrue(search.indexCurrent(battery.id) > 0)
+            assertEquals(listOf(battery.id), search.search(question).map { it.documentId }.distinct())
+            assertTrue(search.indexCurrent() > 0)
             val hits = search.search(question)
             assertEquals(battery.id, hits.first().documentId)
             assertTrue(hits.any { it.documentId == thermal.id })

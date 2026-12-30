@@ -29,9 +29,11 @@ class SemanticSearchTest {
         assertTrue(library.processNext())
         assertTrue(library.processNext())
         SemanticSearch.open(libraryDb, modelDir, root.resolve("semantic.db")).use { search ->
-            assertTrue(search.indexCurrent() >= 2)
-            assertEquals(0, search.indexCurrent())
             val query = "怎样让传感节点更久不用换电池"
+            assertTrue(search.indexCurrent(battery.id) > 0)
+            assertEquals(listOf(battery.id), search.search(query).map { it.documentId }.distinct())
+            assertTrue(search.indexCurrent(thermal.id) > 0)
+            assertEquals(0, search.indexCurrent())
             val hits = search.search(query)
             assertEquals(battery.id, hits.first().documentId)
             assertTrue(hits.any { it.documentId == thermal.id })
@@ -40,7 +42,8 @@ class SemanticSearchTest {
             val updated = library.import(root.resolve("battery.md"), battery.id, battery.version)
             assertTrue(search.search(query).none { it.documentId == updated.id })
             assertTrue(library.processNext())
-            assertTrue(search.indexCurrent() > 0)
+            assertTrue(search.indexCurrent(updated.id) > 0)
+            assertTrue(search.search(query).any { it.documentId == thermal.id })
             assertTrue(search.search(query).any { it.documentId == updated.id && it.version == updated.version })
         }
     }
