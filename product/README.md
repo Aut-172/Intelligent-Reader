@@ -98,7 +98,7 @@ Windows 收到 `503 SYNC_UNAVAILABLE` 时，不把操作标成冲突，不改游
 
 双实例回归使用两个独立 SQLite 库与内存测试网关验证冲突、显式重排、拉取收敛和删除传播；不修改两边本机阅读位置（PV-W34）。该结果不替代真实 HTTP 网关、PostgreSQL 或部署环境的双客户端联调。
 
-环回双客户端联调（PV-W35）用两个独立 SQLite 库访问随机端口的 Spring Boot 服务及独立嵌入式 PostgreSQL。验证合成进度的幂等重放、修订冲突与显式重排、拉取收敛、墓碑传播及本地阅读位置隔离，不使用生产帐户或数据库。默认 CI 不启动此联调；从仓库根目录开两个 PowerShell 窗口，在两边设置 `READER_SYNC_FIXTURE_DIR` 为同一个新建空白私有目录的绝对路径：
+环回双客户端联调（PV-W35）用两个独立 SQLite 库访问随机端口的 Spring Boot 服务及独立嵌入式 PostgreSQL。验证合成进度的幂等重放、修订冲突与显式重排、拉取收敛、墓碑传播及本地阅读位置隔离，不使用生产帐户或数据库。默认 CI 不启动此联调。JDK 21、Maven 和 Gradle 就绪后，从仓库根目录运行 `./product/scripts/test-loopback-sync.ps1` 可一键启动、等待、验证并回收测试夹具。若需手动调试，开两个 PowerShell 窗口，两边都设置 `READER_SYNC_FIXTURE_DIR` 为同一个新建空白私有目录的绝对路径：
 
 1. 服务端运行 `mvn -B -f product/server/pom.xml '-Dtest=TwoClientSyncFixtureTest' test`。
 2. 看到该目录出现 `ready.json` 后，三分钟内运行 `gradle -p product/client :windowsApp:test --tests reader.windows.sync.RealHttpTwoClientProgressSyncTest --rerun`。
