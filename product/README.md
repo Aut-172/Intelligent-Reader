@@ -6,6 +6,8 @@
 
 课堂展示可直接使用[双端离线演示指南](demo/README.md)及合成文档，不需要配置网关、账号或模型。
 
+**Windows 日常使用不需要构建。** 双击 `reader-windows-portable` 解压目录中的 `IntelligentReader.exe` 打开原有本机书架；演示用 `IntelligentReaderDemo.exe`，每次创建独立的临时库。目录自带 Java，不需要另装 JDK、运行命令行或联网；请保留相邻的 `app/` 和 `runtime/`。这是未签名的便携开发包，不是正式安装程序。
+
 ## 代码与职责
 
 | 模块 | 配置 / 源码 / 验证 | 本轮交付 |
@@ -27,6 +29,8 @@ gradle -p product/client :windowsApp:run --args='gui'
 ```
 
 分发包入口为 `product/client/windowsApp/build/install/windowsApp/bin/windowsApp.bat`；运行 `help` 查看 CLI。默认库为 `%LOCALAPPDATA%/IntelligentReader/reader.db`，可用 `READER_LOCAL_DB` 指向独立测试库。CLI `import` 后执行 `process`；也可在界面中导入或刷新时处理待执行任务。GUI 支持导入、阅读、检索和笔记；选中文档后点 `Export notes`，可将该文档的笔记保存为 UTF-8 Markdown，不覆盖已有文件。在正文点选目标段落，按 `Save position` 保存；再次打开同一文档后按 `Resume` 返回该段，旧版本位置不会用于定位。搜索默认在选中文档中进行；勾选 `All documents` 搜索全库，在结果中选一项跳转至原文段落。文档版本已变更时，需刷新并重新搜索（PV-W22）。选中文档后可用 `Replace version` 显式更换版本，旧位置和笔记不迁移到新版本；并发换版时需刷新后重新确认（PV-W23）。CLI 原有版本、位置与导出命令仍可用。
+
+在 Windows 构建机完成 `:windowsApp:installDist` 后，以 JDK 21 的 `jpackage` 运行 `./product/scripts/package-windows-app.ps1 -OutputRoot <已有输出目录>`。该步骤生成两个原生启动器和内置运行时，不需要 WiX；输出的 `IntelligentReader/` 目录可整体打包与双击。Product CI 保留开发分发件，并另传 `reader-windows-portable`。
 
 本地搜索结果显示命中附近的预览；打开时选中实际匹配文字，含同一正文块内仅有空白差异的跨行短语。若索引命中仍无法可靠映射到原文，例如因标点或重音归一化，只打开命中段落并提示未高亮（PV-W28/W40）。
 
@@ -174,7 +178,7 @@ API 35 模拟器已通过合成多页 PDF 专项：隔离服务逐页提取、�
 
 同一脚本另支持 `-FaultScenario Revocation`、`Tombstone` 或 `Epoch`（不可与 `-CrossPlatform` 同用）。API 35 模拟器和隔离 Spring/PostgreSQL 验证了撤权后拒绝发送、保留未确认请求，删除后拒绝旧写和新排队，以及纪元切换后重开保留历史和本机续读、将旧请求标为待重基且不自动重发（PV-A49）。纪元切换不是实际长期离线或生产恢复演练。
 
-`mvn -f product/server/pom.xml -Dtest=ShortNoteConflictSyncTest test` 验证合成短笔记合同（PV-S22）：V1 冲突拒绝旧写；V2 的同锚点旧编辑可另存服务端冲突记录，重放不重复，原笔记不被覆盖。双端共享合同只为 TXT/Markdown 的精确版本、解析模式和段落序号建立匹配。Windows 与 Android 本地适配只校验和返回匹配结果，不自动绑定、不改写本机笔记，也未接通网络或冲突列表。详情见 [RD-09](../docs/开发追踪/01-产品开发决策记录.md#rd-09一期笔记同步与段落冲突副本)。
+`mvn -f product/server/pom.xml -Dtest=ShortNoteConflictSyncTest test` 验证合成短笔记合同（PV-S22）：V1 冲突拒绝旧写；V2 的同锚点旧编辑可另存服务端冲突记录，重放不重复，原笔记不被覆盖。双端共享合同只为 TXT/Markdown 的精确版本、解析模式和段落序号建立匹配；已增加受限的环回只读拉取适配，识别副本、墓碑和旧契约并保留完整分页修订。客户端仍未接上持久收件箱、笔记发送或冲突列表，不会自动绑定或改写本机笔记。详情见 [RD-09](../docs/开发追踪/01-产品开发决策记录.md#rd-09一期笔记同步与段落冲突副本)。
 
 长段落的命中若离段首较远，Android 打开结果时显示命中附近片段并高亮；点按原段落仍从段首阅读，笔记和续读锚点不变（PV-A38）。
 

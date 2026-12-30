@@ -2,7 +2,22 @@
 
 用[合成样例 `reader-course-sample.md`](reader-course-sample.md)展示导入 → 检索 → 定位 → 笔记 → 导出。先运行这一条完整链路，无需服务端、账号或模型。两个端各自导入样例，**不展示跨端同步**。
 
-## 准备（构建时联网，展示时离线）
+## 展示机：无需构建
+
+- 优先使用自带 Java 的 Windows 原生目录：完整解压归档，双击 `windowsApp/IntelligentReaderDemo.exe`，再导入 `demo/reader-course-sample.md`。演示每次启动使用新的临时库，不读取常用书架、不提供问答外发入口；重开应用会开启一场新演示。
+- 日常使用双击同目录的 `IntelligentReader.exe`，仍使用原有本机书架。不要单独移动任一个 `.exe`；相邻的 `app/` 和 `runtime/` 是程序的一部分。此开发分发未签名，不等同于正式安装包。
+- Android 需要 Android 12 或更新版本。事先把样例复制到测试设备的 Downloads，用设备的文件管理器打开同包的 `androidApp-debug.apk` 并按提示安装。若签名不兼容，不卸载或清除资料；改用模拟器或回退到 Windows 演示。
+
+## 构建机：生成演示包
+
+- 将 Windows 原生应用目录与 Android 调试 APK 合并（输出根目录须已存在）：
+
+  ```powershell
+  .\product\scripts\prepare-offline-demo.ps1 -OutputRoot C:\DemoPackages `
+    -WindowsAppImage <包含两个exe的目录> -AndroidApk <androidApp-debug.apk路径>
+  ```
+
+如果只有开发版 Windows 分发，仍可按以下方式备份准备：
 
 - 构建机需要 JDK 21、Gradle 9.5.1（或已缓存的兼容 Gradle）及 Android SDK Platform 35 / Build Tools 35.0.0。先取得同一次 Product CI 的 `reader-windows-development` 与 `reader-android-debug`；或在仓库根目录构建 `gradle -p product/client :windowsApp:installDist` 和 `gradle -p product/client -Pandroid :androidApp:assembleDebug`。后者可能需要联网解析依赖，**不要在展示现场构建**。
 - 在 Windows 构建机将两个产物准备成唯一目录（`OutputRoot` 是已有文件夹；不会清理或覆盖其中的内容）：
@@ -20,8 +35,8 @@ Windows 分发包也可以先跑一次 CLI 冒烟检查：在仓库根目录执�
 ## 交接勾选
 
 - [x] PASS（脚本替身）：两次打包生成不同目录，原有文件未覆盖；启动使用独立库并恢复环境变量，样例复制哈希一致；Java 21 与较新版本路径已检查。
-- [ ] PENDING：拿到刷新后的同一次构建 Windows 分发目录及 Android debug APK，再生成正式包；不要把脚本替身或旧构建产物当正式包。
-- [ ] PENDING：演示机 Java 21+、断网 Windows GUI 导入/检索/定位/续读/笔记/新文件导出人工复演；CLI 冒烟结果另记（不能代替 GUI）。
+- [ ] 演示前确认：Windows 原生目录及 Android APK 来自已验证构建，且没有携带真实 SQLite 库。
+- [ ] 演示前确认：断网 Windows GUI 导入/检索/定位/续读/笔记/新文件导出人工复演；CLI 冒烟结果另记（不能代替 GUI）。Java 21+ 仅是开发版回退方案的运行要求。
 - [ ] PENDING：Android 测试设备安装并完成同一离线流程；如未装机，注明设备/签名原因，现场按 Windows 单端回退。
 
 跨端同步、真实模型、OCR/PDF 和真实设备兼容性不属于这条 V1 离线主链路；不要在展示中声称已验收。

@@ -1,16 +1,23 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Development')]
 param(
     [Parameter(Mandatory = $true)][string]$OutputRoot,
+    [Parameter(ParameterSetName = 'Development')]
     [string]$InstallDirectory = (Join-Path $PSScriptRoot '../client/windowsApp/build/install/windowsApp'),
+    [Parameter(Mandatory = $true, ParameterSetName = 'Native')][string]$WindowsAppImage,
     [string]$AndroidApk = (Join-Path $PSScriptRoot '../client/androidApp/build/outputs/apk/debug/androidApp-debug.apk')
 )
 
 $ErrorActionPreference = 'Stop'
 $destinationRoot = (Resolve-Path -LiteralPath $OutputRoot).Path
 if (!(Test-Path -LiteralPath $destinationRoot -PathType Container)) { throw 'OutputRoot must be an existing directory.' }
-$windows = (Resolve-Path -LiteralPath $InstallDirectory).Path
+$native = $PSCmdlet.ParameterSetName -eq 'Native'
+$windows = (Resolve-Path -LiteralPath $(if ($native) { $WindowsAppImage } else { $InstallDirectory })).Path
 $apk = (Resolve-Path -LiteralPath $AndroidApk).Path
-if (!(Test-Path -LiteralPath (Join-Path $windows 'bin/windowsApp.bat') -PathType Leaf) -or
+if ($native) {
+    foreach ($required in 'IntelligentReader.exe', 'IntelligentReaderDemo.exe', 'runtime/bin/server/jvm.dll') {
+        if (!(Test-Path -LiteralPath (Join-Path $windows $required) -PathType Leaf)) { throw "Native Windows image missing $required." }
+    }
+} elseif (!(Test-Path -LiteralPath (Join-Path $windows 'bin/windowsApp.bat') -PathType Leaf) -or
     !(Test-Path -LiteralPath (Join-Path $windows 'lib') -PathType Container)) { throw 'Windows installDist output is incomplete.' }
 if (!(Test-Path -LiteralPath $apk -PathType Leaf)) { throw 'Android debug APK is missing.' }
 if ($destinationRoot.Equals($windows, [StringComparison]::OrdinalIgnoreCase) -or
@@ -26,5 +33,7 @@ Copy-Item -LiteralPath $windows -Destination (Join-Path $package 'windowsApp') -
 Copy-Item -LiteralPath $apk -Destination (Join-Path $package 'androidApp-debug.apk') -ErrorAction Stop
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../demo/reader-course-sample.md') -Destination (Join-Path $package 'demo/reader-course-sample.md') -ErrorAction Stop
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../demo/README.md') -Destination (Join-Path $package 'demo/README.md') -ErrorAction Stop
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'launch-offline-demo.ps1') -Destination (Join-Path $package 'launch-offline-demo.ps1') -ErrorAction Stop
+if (!$native) {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'launch-offline-demo.ps1') -Destination (Join-Path $package 'launch-offline-demo.ps1') -ErrorAction Stop
+}
 Write-Output "Offline demo package: $package"
