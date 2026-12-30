@@ -107,7 +107,7 @@ class PdfPreviewActivity : Activity() {
         ids.forEach { id ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             row.addView(Button(this).apply {
-                text = "打开 PDF ${id.take(8)}"
+                text = "打开 ${store.displayName(id)}"
                 setOnClickListener {
                     if (importing) return@setOnClickListener
                     val uri = store.open(id)

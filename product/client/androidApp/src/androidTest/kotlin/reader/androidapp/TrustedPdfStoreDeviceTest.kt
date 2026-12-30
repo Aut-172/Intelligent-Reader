@@ -118,10 +118,11 @@ class TrustedPdfStoreDeviceTest {
         val context = instrumentation.targetContext
         val store = TrustedPdfStore(context)
         val bytes = syntheticPdf()
-        val id = store.publish(ByteArrayInputStream(bytes), bytes.size.toLong())
+        val id = store.publish(ByteArrayInputStream(bytes), bytes.size.toLong(), "  Reading Notes.pdf  ")
         var activity: PdfPreviewActivity? = null
         try {
             assertTrue(TrustedPdfStore(context).entries().contains(id))
+            assertEquals("Reading Notes.pdf", TrustedPdfStore(context).displayName(id))
             val reopened = TrustedPdfStore(context).open(id)
             assertNotNull(reopened)
             val preview = PdfPagePreview(context).render(reopened!!, 0)
@@ -137,7 +138,9 @@ class TrustedPdfStoreDeviceTest {
             val list = PdfPreviewActivity::class.java.getDeclaredField("savedList").apply { isAccessible = true }
                 .get(activity) as LinearLayout
             val row = (0 until list.childCount).map { list.getChildAt(it) }
-                .filterIsInstance<LinearLayout>().first { (it.getChildAt(0) as Button).text.contains(id.take(8)) }
+                .filterIsInstance<LinearLayout>().first {
+                    (it.getChildAt(0) as Button).text == "打开 Reading Notes.pdf"
+                }
             instrumentation.runOnMainSync { (row.getChildAt(0) as Button).performClick() }
             val message = PdfPreviewActivity::class.java.getDeclaredField("message").apply { isAccessible = true }
                 .get(activity) as TextView
@@ -152,6 +155,7 @@ class TrustedPdfStoreDeviceTest {
         } finally {
             activity?.let { opened -> instrumentation.runOnMainSync { opened.finish() } }
             assertTrue(store.remove(id))
+            assertFalse(context.getSharedPreferences("trusted-pdf-names", 0).contains(id))
         }
     }
 
@@ -159,15 +163,22 @@ class TrustedPdfStoreDeviceTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val store = TrustedPdfStore(context)
         val before = store.entries()
+        val beforeNames = context.getSharedPreferences("trusted-pdf-names", 0).all
         val bytes = syntheticPdf()
-        assertTrue(runCatching { store.publish(ByteArrayInputStream(bytes), bytes.size.toLong() - 1) }.isFailure)
+        assertTrue(runCatching {
+            store.publish(ByteArrayInputStream(bytes), bytes.size.toLong() - 1, "Failed.pdf")
+        }.isFailure)
         assertTrue(runCatching { store.publish(ByteArrayInputStream("not PDF".toByteArray()), 7) }.isFailure)
         assertTrue(runCatching { store.publish(ByteArrayInputStream(bytes), PdfPagePreview.MAX_FILE_BYTES + 1) }.isFailure)
         val interrupted = object : InputStream() {
             override fun read(): Int = throw IOException("simulated source failure")
         }
         assertTrue(runCatching { store.publish(interrupted, bytes.size.toLong()) }.isFailure)
+        assertTrue(runCatching {
+            store.importFromSaf(Uri.parse("content://other.provider/document/1"))
+        }.isFailure)
         assertEquals(before, store.entries())
+        assertEquals(beforeNames, context.getSharedPreferences("trusted-pdf-names", 0).all)
         assertFalse(context.filesDir.resolve("trusted-pdf").listFiles()
             .orEmpty().any { it.name.startsWith(".pending-") })
         assertFalse(TrustedPdfStore.isTrustedLocalPdfUri(Uri.fromFile(context.filesDir)))
@@ -203,6 +214,27 @@ class TrustedPdfStoreDeviceTest {
             firstPending?.delete()
             secondPending?.delete()
             assertTrue(store.remove(id))
+        }
+    }
+
+    @Test fun oldCopiesAndStaleNamesFallBackWithoutChangingPdfFiles() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = TrustedPdfStore(context)
+        val names = context.getSharedPreferences("trusted-pdf-names", 0)
+        val bytes = syntheticPdf()
+        val oldId = store.publish(ByteArrayInputStream(bytes), bytes.size.toLong())
+        val staleId = store.publish(ByteArrayInputStream(bytes), bytes.size.toLong(), "Removed.pdf")
+        try {
+            assertEquals("PDF ${oldId.take(8)}", TrustedPdfStore(context).displayName(oldId))
+            names.edit().putString(oldId, "content://private/path.pdf").commit()
+            assertEquals("PDF ${oldId.take(8)}", store.displayName(oldId))
+            assertTrue(File(context.filesDir, "trusted-pdf/$staleId.pdf").delete())
+            store.cleanupAbandoned()
+            assertFalse(names.contains(staleId))
+            assertNotNull(store.open(oldId))
+        } finally {
+            store.remove(oldId)
+            store.remove(staleId)
         }
     }
 }
