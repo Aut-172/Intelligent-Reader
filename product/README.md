@@ -34,6 +34,8 @@ gradle -p product/client :windowsApp:run --args='gui'
 
 答案中的当前版本引用通过核验时，可点 `Open cited block` 跳到本机原文段落，并选中确切的引用摘录。客户端跳转前再次核对版本、段落和摘录，失效时提示刷新，不尝试猜测位置或联网（PV-W26/W27）。
 
+服务端受理后，Windows 窗口可点 `Cancel demo query`（PV-W36）。取消独立于等待答案，只发送已授权会话和查询 ID，不重发证据；界面区分确认取消、已先完成或失败，以及取消未确认。
+
 Windows 演示问答的 SSE 等待超出 3 秒会关闭本地流并轮询最终结果；调用线程被中断时不继续轮询，也不自动发送取消请求（PV-W04）。服务端受理后 CLI 会立即显示查询 ID；如需停止服务端演示任务，在另一终端沿用相同网关和已授权会话，运行 `windowsApp.bat ask cancel <query-id>`。取消只发送查询 ID，不重发问题或摘录。返回 `cancelled` 才确认已取消；`completed` 表示答案已先完成，`failed` 表示任务已失败；`AI_CANCEL_UNCONFIRMED` 不表示已取消（PV-W07）。独立的本地检索不受影响。
 
 可选 OCR：在当前终端配置 `READER_OCR_TESSERACT` 为可信本地 `tesseract.exe` 的绝对路径，`READER_OCR_TESSDATA` 为本地模型目录绝对路径，`READER_OCR_LANG` 为已安装的语言，例如 `eng` 或 `chi_sim+eng`。不自动搜索、安装或联网调用引擎。只处理无原生文本的 PDF 页面，OCR 结果进入本地索引；应用尝试清理临时图像和文本。OCR 受页数、像素和子进程执行时间限制，未成功的页面仍标 `OCR_REQUIRED`。无已索引块的失败文档或待 OCR 文档可以 `retry <document-id>` 再 `process`；有既有文本块的版本不重排锚点。首次验证请使用新建的本地测试库和合成扫描 PDF。
@@ -98,7 +100,7 @@ Windows 收到 `503 SYNC_UNAVAILABLE` 时，不把操作标成冲突，不改游
 
 双实例回归使用两个独立 SQLite 库与内存测试网关验证冲突、显式重排、拉取收敛和删除传播；不修改两边本机阅读位置（PV-W34）。该结果不替代真实 HTTP 网关、PostgreSQL 或部署环境的双客户端联调。
 
-环回双客户端联调（PV-W35）用两个独立 SQLite 库访问随机端口的 Spring Boot 服务及独立嵌入式 PostgreSQL。验证合成进度的幂等重放、修订冲突与显式重排、拉取收敛、墓碑传播及本地阅读位置隔离，不使用生产帐户或数据库。默认 CI 不启动此联调。JDK 21、Maven 和 Gradle 就绪后，从仓库根目录运行 `./product/scripts/test-loopback-sync.ps1` 可一键启动、等待、验证并回收测试夹具。若需手动调试，开两个 PowerShell 窗口，两边都设置 `READER_SYNC_FIXTURE_DIR` 为同一个新建空白私有目录的绝对路径：
+环回双客户端联调（PV-W35/W37）用两个独立 SQLite 库访问随机端口的 Spring Boot 服务及独立嵌入式 PostgreSQL。验证合成进度的幂等重放、修订冲突与显式重排、拉取收敛、墓碑传播及本地阅读位置隔离。撤权后，旧设备的拉取、推送和已确认请求重放被拒绝，另一设备仍能读取已提交进度。不使用生产账户或数据库，默认 CI 不启动此联调。JDK 21、Maven 和 Gradle 就绪后，从仓库根目录运行 `./product/scripts/test-loopback-sync.ps1` 可一键启动、等待、验证并回收测试夹具。若需手动调试，开两个 PowerShell 窗口，两边都设置 `READER_SYNC_FIXTURE_DIR` 为同一个新建空白私有目录的绝对路径：
 
 1. 服务端运行 `mvn -B -f product/server/pom.xml '-Dtest=TwoClientSyncFixtureTest' test`。
 2. 看到该目录出现 `ready.json` 后，三分钟内运行 `gradle -p product/client :windowsApp:test --tests reader.windows.sync.RealHttpTwoClientProgressSyncTest --rerun`。
@@ -127,6 +129,8 @@ Android 单元测试与 debug APK 编译已在本机验证，产物位于 `clien
 在 Android 15（API 35）及以上，点「读取本页文字（按需）」可从隔离渲染进程提取已显示页面的原生文字，最多返回 4,096 个 UTF-16 码元。无可提取文字时明确提示，旧版系统保留图片预览；文字不保存、不联网、不做 OCR 或索引（PV-A31）。
 
 同一页面也可输入待查原生文字并点「本页定位」（PV-A32）：隔离进程返回有限的页内匹配框，客户端按实际位图和显示比例高亮，重复点击跳转到下一处，切页清除位置。API 31–34 保留图片预览；该功能不做 OCR、跨页搜索、引用锚点持久化或索引。
+
+打开书架中的私有 PDF 副本后可收藏当前页、点击书签跳转或取消收藏（PV-A33）；每份最多 20 页，重开后仍可用，移除私有副本会清理对应书签。临时预览不保存书签；书签不联网、不跨端同步。
 
 PDF 成功显示后，可输入 `1` 到总页数之间的页码并点「跳转到页」。越界输入不改变当前页；渲染期间禁用跳转，私有副本仅在成功显示目标页后更新续读位置（PV-A26）。
 
