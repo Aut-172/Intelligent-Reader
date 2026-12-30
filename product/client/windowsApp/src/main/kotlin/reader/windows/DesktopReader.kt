@@ -444,6 +444,8 @@ private class DesktopReader {
                 status.text = when {
                     selection != null && evidence != null -> "Opened verified excerpt in block $targetOrdinal."
                     selection != null -> "Opened search match in block $targetOrdinal."
+                    searchPhrase != null && targetOffset != null ->
+                        "Opened result block $targetOrdinal; match not highlighted (index text normalization)."
                     targetOffset != null -> "Opened block $targetOrdinal."
                     targetOrdinal != null -> "Result block is no longer available."
                     rendered.position?.let { it.stale || it.version != document.version } == true ->
@@ -558,7 +560,7 @@ internal data class ReaderContent(val text: String, val anchors: List<BlockAncho
     fun searchRange(ordinal: Int, phrase: String): IntRange? {
         val anchor = anchors.firstOrNull { it.ordinal == ordinal } ?: return null
         val body = text.substring(anchor.bodyStart, anchor.end - 1)
-        return literalSearchMatch(body, phrase)?.let { (anchor.bodyStart + it.first)..(anchor.bodyStart + it.last) }
+        return searchMatch(body, phrase)?.let { (anchor.bodyStart + it.first)..(anchor.bodyStart + it.last) }
     }
 
     fun excerptRange(evidence: Evidence): IntRange? {

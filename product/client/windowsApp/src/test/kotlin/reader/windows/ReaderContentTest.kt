@@ -93,8 +93,21 @@ class ReaderContentTest {
         assertNull(literalSearchMatch("Reading", "read"))
         assertNull(literalSearchMatch("café", "cafe"))
         assertNull(literalSearchMatch("reader\nnotes", "reader notes"))
+        assertEquals(0..11, searchMatch("reader\nnotes", "reader notes"))
         assertEquals("reader notes", searchPreview("reader\nnotes", "reader notes"))
+        assertNull(searchMatch("prereader\nnotes", "reader notes"))
+        assertNull(searchMatch("reader\nnotebook", "reader notes"))
+        assertNull(searchMatch("café", "cafe"))
         assertEquals("a".repeat(84) + "…", searchPreview("a".repeat(84) + "😀!", "missing"))
+    }
+
+    @Test fun opensAWhitespaceSeparatedSearchHitInsideTheSourceBlock() {
+        val body = "Earlier text. ".repeat(12) + "reader\nnotes" + " Later text."
+        val rendered = renderReaderContent(document, listOf(Block(8, null, null, body)), emptyList(), null)
+        val range = requireNotNull(rendered.searchRange(8, "reader notes"))
+        assertEquals("reader\nnotes", rendered.text.substring(range))
+        assertTrue(searchPreview(body, "reader notes").startsWith("…"))
+        assertTrue("reader notes" in searchPreview(body, "reader notes"))
     }
 
     @Test fun indexesMarkdownHeadingChangesAndPagesAtTheirFirstBlock() {

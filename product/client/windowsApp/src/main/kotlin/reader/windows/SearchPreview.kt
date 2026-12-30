@@ -19,6 +19,21 @@ internal fun literalSearchMatch(source: String, phrase: String): IntRange? {
     return null
 }
 
+internal fun searchMatch(source: String, phrase: String): IntRange? {
+    literalSearchMatch(source, phrase)?.let { return it }
+    val words = phrase.trim().split(Regex("\\s+"))
+    if (words.size < 2) return null
+    val pattern = words.joinToString("\\s+") { Regex.escape(it) }.toRegex(RegexOption.IGNORE_CASE)
+    val first = words.first().codePointAt(0)
+    val last = words.last().codePointBefore(words.last().length)
+    return pattern.findAll(source).firstOrNull { match ->
+        val start = match.range.first
+        val end = match.range.last + 1
+        (start == 0 || !sameSearchWord(source.codePointBefore(start), first)) &&
+            (end == source.length || !sameSearchWord(last, source.codePointAt(end)))
+    }?.range
+}
+
 private fun sameSearchWord(left: Int, right: Int): Boolean = searchWordPart(left) && searchWordPart(right)
 
 private fun searchWordPart(codePoint: Int): Boolean = Character.UnicodeScript.of(codePoint) != Character.UnicodeScript.HAN &&
@@ -29,7 +44,7 @@ private fun searchWordPart(codePoint: Int): Boolean = Character.UnicodeScript.of
     })
 
 internal fun searchPreview(source: String, phrase: String): String {
-    val match = literalSearchMatch(source, phrase)
+    val match = searchMatch(source, phrase)
     var start = ((match?.first ?: 0) - 24).coerceAtLeast(0)
     if (start > 0 && source[start].isLowSurrogate()) start--
     var end = (start + 85).coerceAtMost(source.length)
