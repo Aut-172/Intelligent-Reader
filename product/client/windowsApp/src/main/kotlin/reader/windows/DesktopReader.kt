@@ -9,9 +9,17 @@ import reader.windows.local.Note
 import reader.windows.local.Position
 import reader.windows.local.SearchHit
 import java.awt.BorderLayout
+import java.awt.Color
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.Font
 import java.awt.GridLayout
+import java.awt.Insets
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
+import javax.swing.BorderFactory
+import javax.swing.BoxLayout
+import javax.swing.DefaultListCellRenderer
 import javax.swing.JButton
 import javax.swing.JCheckBox
 import javax.swing.JFileChooser
@@ -28,6 +36,19 @@ import javax.swing.JTextField
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.SwingWorker
+import javax.swing.border.EmptyBorder
+
+private object ReaderPalette {
+    val background = Color(0xF8F4EC)
+    val paper = Color(0xFFFDF8)
+    val ink = Color(0x302E29)
+    val muted = Color(0x5B594F)
+    val green = Color(0x245E55)
+    val greenTint = Color(0xE3EEE7)
+    val line = Color(0xD4CCBD)
+    val interfaceFont = Font("Microsoft YaHei", Font.PLAIN, 14)
+    val readingFont = Font("Serif", Font.PLAIN, 19)
+}
 
 internal fun openDesktopReader() = SwingUtilities.invokeLater { DesktopReader().show() }
 
@@ -36,6 +57,9 @@ private class DesktopReader {
     private val list = JList<String>().apply { selectionMode = ListSelectionModel.SINGLE_SELECTION }
     private val content = JTextArea().apply { isEditable = false; lineWrap = true; wrapStyleWord = true }
     private val status = JLabel("Opening local library…")
+    private val readingTitle = JLabel("阅读 · Reader")
+    private val readingHint = JLabel("选择书架中的文档，开始阅读")
+    private val shelfCount = JLabel("本地书籍")
     private val query = JTextField(18)
     private val searchAll = JCheckBox("All documents")
     private val buttons = mutableListOf<JButton>()
@@ -51,33 +75,80 @@ private class DesktopReader {
     private var demoQuery: DemoQueryState? = null
 
     fun show() {
-        val bar = JPanel(GridLayout(2, 1))
-        val navigation = JPanel(FlowLayout(FlowLayout.LEADING))
-        val actions = JPanel(FlowLayout(FlowLayout.LEADING))
-        bar.add(navigation)
-        bar.add(actions)
-        fun button(label: String, panel: JPanel = navigation, action: () -> Unit) {
-            val control = JButton(label)
+        val bar = JPanel(BorderLayout()).apply { background = ReaderPalette.paper }
+        val heading = JLabel("智能阅读器  /  Intelligent Reader").apply {
+            font = ReaderPalette.interfaceFont.deriveFont(Font.BOLD, 19f)
+            foreground = ReaderPalette.ink
+            border = EmptyBorder(15, 24, 9, 24)
+        }
+        val navigation = JPanel(FlowLayout(FlowLayout.LEADING, 9, 7)).apply {
+            background = ReaderPalette.paper
+            border = EmptyBorder(0, 16, 3, 16)
+        }
+        val actions = JPanel(FlowLayout(FlowLayout.LEADING, 8, 6)).apply {
+            background = ReaderPalette.paper
+            border = EmptyBorder(0, 16, 0, 16)
+        }
+        val searchRow = JPanel(FlowLayout(FlowLayout.LEADING, 9, 7)).apply {
+            background = ReaderPalette.paper
+            border = EmptyBorder(0, 16, 4, 16)
+        }
+        bar.add(heading, BorderLayout.NORTH)
+        bar.add(JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            background = ReaderPalette.paper
+            add(navigation)
+            add(searchRow)
+        }, BorderLayout.CENTER)
+        bar.add(JScrollPane(actions, JScrollPane.VERTICAL_SCROLLBAR_NEVER,
+            JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED).apply {
+            border = BorderFactory.createMatteBorder(1, 0, 1, 0, ReaderPalette.line)
+            preferredSize = Dimension(0, 59)
+            horizontalScrollBar.unitIncrement = 24
+        }, BorderLayout.SOUTH)
+        fun button(label: String, panel: JPanel = navigation, action: () -> Unit): JButton {
+            val control = JButton(label).apply { styleButton(this, label == "Search") }
             control.addActionListener { action() }
             buttons += control
             panel.add(control)
+            return control
         }
         button("Import") { chooseImport() }
         button("Refresh") { refresh() }
         button("Read document") { selected()?.let(::read) }
-        button("Retry parsing") { retryParsing() }
+        button("Retry parsing", actions) { retryParsing() }
         button("Outline", actions) { showOutline() }
         button("Preview PDF page", actions) { previewPdfPage() }
-        navigation.add(query)
-        navigation.add(searchAll)
-        button("Search") {
+        searchRow.add(JLabel("搜索 · Search").apply {
+            font = ReaderPalette.interfaceFont
+            foreground = ReaderPalette.muted
+            labelFor = query
+        })
+        query.apply {
+            font = ReaderPalette.interfaceFont
+            background = ReaderPalette.background
+            foreground = ReaderPalette.ink
+            border = BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(ReaderPalette.line),
+                EmptyBorder(7, 10, 7, 10))
+            accessibleContext.accessibleDescription = "Search phrase for selected or all documents"
+        }
+        searchRow.add(query)
+        searchAll.apply {
+            font = ReaderPalette.interfaceFont
+            background = ReaderPalette.paper
+            foreground = ReaderPalette.ink
+        }
+        searchRow.add(searchAll)
+        button("Search", searchRow) {
             val phrase = query.text
             val scope = if (searchAll.isSelected) null else selected()?.id
             load { library -> library.search(phrase, scope) }.then { hits ->
                 showSearchResults(hits, phrase)
             }
         }
+        query.addActionListener { buttons.firstOrNull { it.text == "Search" }?.doClick() }
         savePositionButton = JButton("Save position").also { control ->
+            styleButton(control)
             buttons += control
             actions.add(control)
             control.addActionListener {
@@ -95,12 +166,24 @@ private class DesktopReader {
             }
         }
         resumeButton = JButton("Resume").also { control ->
+            styleButton(control)
             buttons += control
             actions.add(control)
             control.addActionListener {
                 displayedContent?.resumeOffset(displayedDocument?.version)?.let { content.caretPosition = it }
             }
         }
+        val decreaseText = button("A−", actions) {
+            content.font = content.font.deriveFont((content.font.size - 1).coerceAtLeast(16).toFloat())
+        }
+        val increaseText = button("A+", actions) {
+            content.font = content.font.deriveFont((content.font.size + 1).coerceAtMost(26).toFloat())
+        }
+        listOf(decreaseText to "Decrease reading text size", increaseText to "Increase reading text size")
+            .forEach { (control, name) ->
+                control.accessibleContext.accessibleName = name
+                control.toolTipText = name
+            }
         button("Add note", actions) addNote@{
             val document = selected() ?: return@addNote
             val ordinal = JOptionPane.showInputDialog(window, "Block number:")?.toIntOrNull() ?: return@addNote
@@ -127,6 +210,7 @@ private class DesktopReader {
         }
         button("Demo ask", actions) { selected()?.let(::askDemo) }
         cancelDemoButton = JButton("Cancel demo query").also { control ->
+            styleButton(control)
             control.isEnabled = false
             control.addActionListener { cancelDemoQuery() }
             actions.add(control)
@@ -145,6 +229,26 @@ private class DesktopReader {
                 }
             }
         }
+        list.apply {
+            font = ReaderPalette.interfaceFont
+            background = ReaderPalette.paper
+            foreground = ReaderPalette.ink
+            fixedCellHeight = 57
+            border = EmptyBorder(6, 8, 6, 8)
+            cellRenderer = object : DefaultListCellRenderer() {
+                override fun getListCellRendererComponent(source: JList<*>?, value: Any?, index: Int,
+                                                          selected: Boolean, focus: Boolean): java.awt.Component {
+                    super.getListCellRendererComponent(source, value, index, selected, focus)
+                    text = "<html><b>${escapeHtml(documents.getOrNull(index)?.title ?: value.toString())}</b><br>" +
+                        "<span style='font-size:11px'>${escapeHtml(documents.getOrNull(index)?.status ?: "")}</span></html>"
+                    background = if (selected) ReaderPalette.greenTint else ReaderPalette.paper
+                    foreground = if (selected) ReaderPalette.green else ReaderPalette.ink
+                    border = EmptyBorder(8, 12, 8, 8)
+                    return this
+                }
+            }
+            accessibleContext.accessibleName = "Local document shelf"
+        }
         list.addListSelectionListener { event ->
             if (!event.valueIsAdjusting && !selectingSearchHit) {
                 clearReader("Select a document to read.")
@@ -153,19 +257,109 @@ private class DesktopReader {
         }
         updateReaderActions()
         window.defaultCloseOperation = JFrame.DISPOSE_ON_CLOSE
+        window.contentPane.background = ReaderPalette.background
         window.contentPane.add(bar, BorderLayout.NORTH)
-        window.contentPane.add(JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JScrollPane(list), JScrollPane(content)).apply {
-            dividerLocation = 240
+        val shelf = JPanel(BorderLayout()).apply {
+            background = ReaderPalette.paper
+            border = BorderFactory.createMatteBorder(0, 0, 0, 1, ReaderPalette.line)
+            add(JPanel().apply {
+                layout = BoxLayout(this, BoxLayout.Y_AXIS)
+                background = ReaderPalette.paper
+                border = EmptyBorder(20, 20, 12, 14)
+                add(JLabel("我的书架").apply {
+                    font = ReaderPalette.interfaceFont.deriveFont(Font.BOLD, 17f)
+                    foreground = ReaderPalette.ink
+                    alignmentX = 0f
+                })
+                add(shelfCount.apply {
+                    font = ReaderPalette.interfaceFont.deriveFont(12f)
+                    foreground = ReaderPalette.muted
+                    alignmentX = 0f
+                })
+            }, BorderLayout.NORTH)
+            add(JScrollPane(list).apply { border = null }, BorderLayout.CENTER)
+        }
+        val page = JPanel(BorderLayout()).apply {
+            background = ReaderPalette.paper
+            border = BorderFactory.createLineBorder(ReaderPalette.line)
+            add(JPanel().apply {
+                layout = BoxLayout(this, BoxLayout.Y_AXIS)
+                background = ReaderPalette.paper
+                border = EmptyBorder(25, 34, 15, 34)
+                add(readingTitle.apply {
+                    font = ReaderPalette.interfaceFont.deriveFont(Font.BOLD, 20f)
+                    foreground = ReaderPalette.ink
+                    alignmentX = 0f
+                })
+                add(readingHint.apply {
+                    font = ReaderPalette.interfaceFont.deriveFont(12f)
+                    foreground = ReaderPalette.muted
+                    alignmentX = 0f
+                })
+            }, BorderLayout.NORTH)
+            content.apply {
+                font = ReaderPalette.readingFont
+                foreground = ReaderPalette.ink
+                background = ReaderPalette.paper
+                caretColor = ReaderPalette.green
+                selectionColor = ReaderPalette.greenTint
+                selectedTextColor = ReaderPalette.ink
+                margin = Insets(16, 34, 34, 34)
+                accessibleContext.accessibleName = "Document reading text"
+            }
+            add(JScrollPane(content).apply {
+                border = null
+                viewport.background = ReaderPalette.paper
+                verticalScrollBar.unitIncrement = 22
+            }, BorderLayout.CENTER)
+        }
+        val readingArea = JPanel(BorderLayout()).apply {
+            background = ReaderPalette.background
+            border = EmptyBorder(20, 32, 20, 32)
+            add(page, BorderLayout.CENTER)
+            addComponentListener(object : ComponentAdapter() {
+                override fun componentResized(event: ComponentEvent) {
+                    val side = maxOf(24, (width - 820) / 2)
+                    border = EmptyBorder(20, side, 20, side)
+                }
+            })
+        }
+        window.contentPane.add(JSplitPane(JSplitPane.HORIZONTAL_SPLIT, shelf, readingArea).apply {
+            border = null
+            dividerSize = 5
+            dividerLocation = 245
+            resizeWeight = 0.0
         }, BorderLayout.CENTER)
+        status.apply {
+            font = ReaderPalette.interfaceFont.deriveFont(12f)
+            foreground = ReaderPalette.muted
+            background = ReaderPalette.paper
+            isOpaque = true
+            border = EmptyBorder(8, 24, 8, 24)
+            accessibleContext.accessibleName = "Local workspace status"
+        }
         window.contentPane.add(status, BorderLayout.SOUTH)
-        window.minimumSize = Dimension(840, 500)
-        window.pack()
+        window.minimumSize = Dimension(840, 550)
+        window.size = Dimension(1160, 760)
         window.setLocationByPlatform(true)
         window.isVisible = true
         refresh()
     }
 
     private fun selected() = documents.getOrNull(list.selectedIndex)
+
+    private fun styleButton(control: JButton, primary: Boolean = false) {
+        control.font = ReaderPalette.interfaceFont
+        control.isFocusPainted = true
+        control.background = if (primary) ReaderPalette.green else ReaderPalette.paper
+        control.foreground = if (primary) Color.WHITE else ReaderPalette.green
+        control.border = BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(ReaderPalette.line),
+            EmptyBorder(7, 11, 7, 11))
+        control.isOpaque = true
+    }
+
+    private fun escapeHtml(text: String) = text.replace("&", "&amp;").replace("<", "&lt;")
+        .replace(">", "&gt;").replace("\"", "&quot;")
 
     private fun previewPdfPage() {
         val document = selected() ?: return
@@ -420,8 +614,41 @@ private class DesktopReader {
             SearchChoice(hit, documents.firstOrNull { it.id == hit.documentId }?.title ?: "Unlisted document",
                 searchPreview(hit.block.text, phrase))
         }.toTypedArray()
-        val choice = JOptionPane.showInputDialog(window, "Select a result to open its source block:", "Search results",
-            JOptionPane.PLAIN_MESSAGE, null, choices, choices.first()) as? SearchChoice ?: return
+        val results = JList(choices).apply {
+            selectionMode = ListSelectionModel.SINGLE_SELECTION
+            selectedIndex = 0
+            font = ReaderPalette.interfaceFont
+            background = ReaderPalette.paper
+            foreground = ReaderPalette.ink
+            selectionBackground = ReaderPalette.greenTint
+            selectionForeground = ReaderPalette.green
+            fixedCellHeight = 54
+            accessibleContext.accessibleName = "Search results in local documents"
+            cellRenderer = object : DefaultListCellRenderer() {
+                override fun getListCellRendererComponent(source: JList<*>?, value: Any?, index: Int,
+                                                          selected: Boolean, focus: Boolean): java.awt.Component {
+                    super.getListCellRendererComponent(source, value, index, selected, focus)
+                    val result = value as SearchChoice
+                    text = "<html><b>${escapeHtml(result.title)} · [${result.hit.block.ordinal}]</b><br>" +
+                        "${escapeHtml(result.snippet)}</html>"
+                    background = if (selected) ReaderPalette.greenTint else ReaderPalette.paper
+                    foreground = if (selected) ReaderPalette.green else ReaderPalette.ink
+                    border = EmptyBorder(7, 12, 7, 12)
+                    return this
+                }
+            }
+        }
+        val panel = JPanel(BorderLayout(0, 10)).apply {
+            background = ReaderPalette.paper
+            add(JLabel("搜索结果 · Search results (${choices.size})").apply {
+                font = ReaderPalette.interfaceFont.deriveFont(Font.BOLD, 17f)
+                foreground = ReaderPalette.ink
+            }, BorderLayout.NORTH)
+            add(JScrollPane(results).apply { preferredSize = Dimension(560, 300) }, BorderLayout.CENTER)
+        }
+        if (JOptionPane.showConfirmDialog(window, panel, "Search results", JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return
+        val choice = results.selectedValue ?: return
         val hit = choice.hit
         val index = documents.indexOfFirst { it.id == hit.documentId && it.version == hit.version }
         if (index < 0) {
@@ -466,6 +693,8 @@ private class DesktopReader {
             if (readerRequest == request && selected() == document) {
                 displayedDocument = document
                 displayedContent = rendered
+                readingTitle.text = document.title
+                readingHint.text = "${document.status}${document.degradation?.let { " · $it" }.orEmpty()}  ·  本地阅读"
                 content.text = rendered.text
                 val targetOffset = targetOrdinal?.let(rendered::offsetAt)
                 content.caretPosition = targetOffset ?: 0
@@ -493,6 +722,8 @@ private class DesktopReader {
         readerRequest++
         displayedDocument = null
         displayedContent = null
+        readingTitle.text = "阅读 · Reader"
+        readingHint.text = "选择书架中的文档，开始阅读"
         content.text = message
         if (::savePositionButton.isInitialized) updateReaderActions()
     }
@@ -510,6 +741,7 @@ private class DesktopReader {
     private fun showDocuments(results: List<Document>, preferredId: String? = null) {
         val previous = selected()?.id
         documents = results
+        shelfCount.text = "${results.size} 本书 · 本地保存"
         list.setListData(results.map { "${it.title} (${it.status})" }.toTypedArray())
         val index = documentSelectionIndex(results, preferredId, previous)
         if (results.isNotEmpty()) list.selectedIndex = index else clearReader("Import a TXT, Markdown, or PDF file to start.")
