@@ -4,13 +4,17 @@ import java.net.URI
 import java.nio.file.Path
 import java.util.UUID
 
-internal fun runSync(args: Array<String>, path: Path) {
+internal fun configuredSyncRemote(): ProgressHttp {
     require(System.getenv("READER_ALLOW_SYNC") == "true") { "SYNC_DISABLED" }
     val session = UUID.fromString(requireNotNull(System.getenv("READER_SYNC_SESSION_ID")) { "SYNC_SESSION_ID_REQUIRED" })
     val device = UUID.fromString(requireNotNull(System.getenv("READER_SYNC_DEVICE_ID")) { "SYNC_DEVICE_ID_REQUIRED" })
-    val remote = ProgressHttp(URI.create(System.getenv("READER_GATEWAY_URL") ?: "http://127.0.0.1:8080"),
+    return ProgressHttp(URI.create(System.getenv("READER_GATEWAY_URL") ?: "http://127.0.0.1:8080"),
         requireNotNull(System.getenv("READER_ACCESS_TOKEN")) { "ACCESS_TOKEN_REQUIRED" }, session, device)
-    val sync = ProgressSync(path, remote.scope, device, remote)
+}
+
+internal fun runSync(args: Array<String>, path: Path) {
+    val remote = configuredSyncRemote()
+    val sync = ProgressSync(path, remote.scope, remote.device, remote)
     fun need(size: Int) = require(args.size == size) { "INVALID_ARGUMENTS (see help)" }
     when (args.getOrNull(1)) {
         "pull" -> { need(2); println("Observed progress updates: ${sync.pull().changes.size}; local reading positions unchanged.") }

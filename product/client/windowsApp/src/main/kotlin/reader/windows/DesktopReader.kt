@@ -8,6 +8,8 @@ import reader.windows.local.LocalLibrary
 import reader.windows.local.Note
 import reader.windows.local.Position
 import reader.windows.local.SearchHit
+import reader.windows.sync.NoteSyncInbox
+import reader.windows.sync.configuredSyncRemote
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
@@ -216,6 +218,9 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                 .then { notes -> goToNote(document, notes) }
         }
         if (!offlineDemo) {
+            if (System.getenv("READER_ALLOW_SYNC") == "true") {
+                button("Note inbox (lab)", actions) { showNoteInbox() }
+            }
             button("Demo ask", actions) { selected()?.let(::askDemo) }
             cancelDemoButton = JButton("Cancel demo query").also { control ->
                 styleButton(control)
@@ -754,6 +759,47 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         list.setListData(results.map { "${it.title} (${it.status})" }.toTypedArray())
         val index = documentSelectionIndex(results, preferredId, previous)
         if (results.isNotEmpty()) list.selectedIndex = index else clearReader("Import a TXT, Markdown, or PDF file to start.")
+    }
+
+    private fun showNoteInbox() {
+        val choices = arrayOf("View saved conflicts", "Pull one page and view", "Cancel")
+        val choice = JOptionPane.showOptionDialog(window,
+            "The sync lab uses the configured local gateway. It does not send notes or change your library.",
+            "Note inbox (lab)", JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE, null, choices, choices[0])
+        if (choice !in 0..1) return
+        load {
+            val remote = configuredSyncRemote()
+            val inbox = NoteSyncInbox(database, remote.scope)
+            val checkpoint = if (choice == 1) inbox.pullPage(remote).checkpoint else inbox.checkpoint()
+            val conflicts = inbox.entries(limit = 100, onlyConflicts = true)
+            val progress = checkpoint?.let { "Saved revision ${it.consumedRevision} of ${it.serverRevision}." }
+                ?: "No note page has been pulled yet."
+            buildString {
+                appendLine(progress)
+                appendLine("Showing up to 100 saved conflict copies. No notes were attached.")
+                if (conflicts.isEmpty()) appendLine("No saved conflicts.")
+                conflicts.forEach { entry ->
+                    val conflict = checkNotNull(entry.conflict)
+                    appendLine()
+                    appendLine("Revision ${entry.revision} — paragraph ${conflict.note.anchor.anchorOrdinal}")
+                    appendLine("Base revision ${conflict.baseRevision} · ${conflict.createdAt}")
+                    appendLine(conflict.note.text)
+                }
+            }
+        }.then(onFailure = { failure ->
+            status.text = when (failure.message) {
+                "SYNC_REBASE_REQUIRED", "SYNC_EPOCH_MISMATCH" -> "Sync epoch changed; existing inbox kept."
+                else -> "Could not open the note inbox. Check the local sync-lab configuration."
+            }
+        }) { text ->
+            val preview = JTextArea(text, 20, 62).apply {
+                isEditable = false
+                lineWrap = true
+                wrapStyleWord = true
+                caretPosition = 0
+            }
+            JOptionPane.showMessageDialog(window, JScrollPane(preview), "Note inbox (lab)", JOptionPane.PLAIN_MESSAGE)
+        }
     }
 
     private fun <T> load(operation: (LocalLibrary) -> T) = Pending(operation)

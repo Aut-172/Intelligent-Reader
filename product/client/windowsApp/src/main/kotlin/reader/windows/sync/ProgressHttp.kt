@@ -22,7 +22,7 @@ import java.util.concurrent.Flow
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
-internal class ProgressHttp(origin: URI, private val token: String, private val session: UUID, private val device: UUID) : ProgressRemote {
+internal class ProgressHttp(origin: URI, private val token: String, private val session: UUID, val device: UUID) : ProgressRemote {
     private val mapper = ObjectMapper()
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NEVER).build()
     private val origin: URI
