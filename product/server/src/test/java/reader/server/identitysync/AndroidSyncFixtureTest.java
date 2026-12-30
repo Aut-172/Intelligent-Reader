@@ -63,6 +63,10 @@ class AndroidSyncFixtureTest {
         Path ready = directory.resolve("ready.json");
         Path temporary = directory.resolve("ready.tmp");
         Path done = directory.resolve("done");
+        boolean epochScenario = "Epoch".equals(System.getenv("READER_ANDROID_SYNC_FAULT_SCENARIO"));
+        Path epochRequest = directory.resolve("advance-epoch");
+        Path epochResponse = directory.resolve("epoch-advanced");
+        Path epochTemporary = directory.resolve("epoch-advanced.tmp");
         assertThat(directory).isDirectory();
         assertThat(ready).doesNotExist();
         assertThat(done).doesNotExist();
@@ -79,7 +83,15 @@ class AndroidSyncFixtureTest {
         try {
             Files.move(temporary, ready, StandardCopyOption.ATOMIC_MOVE);
             long started = System.nanoTime();
+            boolean epochAdvanced = false;
             while (!Files.isRegularFile(done) && System.nanoTime() - started < Duration.ofMinutes(5).toNanos()) {
+                if (epochScenario && !epochAdvanced && Files.isRegularFile(epochRequest)) {
+                    Long newEpoch = jdbc.queryForObject("UPDATE identity_sync.account " +
+                            "SET sync_epoch=sync_epoch+1 WHERE id=? RETURNING sync_epoch", Long.class, account);
+                    Files.writeString(epochTemporary, newEpoch.toString(), StandardOpenOption.CREATE_NEW);
+                    Files.move(epochTemporary, epochResponse, StandardCopyOption.ATOMIC_MOVE);
+                    epochAdvanced = true;
+                }
                 Thread.sleep(100);
             }
             assertThat(done).as("Android test did not signal completion").isRegularFile();

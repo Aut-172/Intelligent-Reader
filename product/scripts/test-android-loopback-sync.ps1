@@ -8,6 +8,7 @@ param(
     [string]$AppApk,
     [string]$TestApk,
     [switch]$CrossPlatform,
+    [ValidateSet('RoundTrip', 'Revocation', 'Tombstone', 'Epoch')][string]$FaultScenario = 'RoundTrip',
     [string]$FixtureRoot = [IO.Path]::GetTempPath()
 )
 
@@ -52,8 +53,32 @@ function Invoke-WindowsPhase {
     }
 }
 
+function Invoke-AndroidScenario {
+    param([string]$TestClass, [object]$Session, [string[]]$TestArguments, [string]$Phase)
+    $instrumentation = @(& $adbPath -s $EmulatorSerial shell am instrument -w -r `
+        -e class $TestClass `
+        -e origin $credentials.origin `
+        -e sessionId $Session.sessionId `
+        -e deviceId $Session.deviceId `
+        -e accessToken $Session.accessToken @TestArguments `
+        reader.androidapp.synclab.test/androidx.test.runner.AndroidJUnitRunner 2>&1)
+    $instrumentationExit = $LASTEXITCODE
+    $result = ($instrumentation | ForEach-Object { "$_" }) -join "`n"
+    if ($instrumentationExit -ne 0 -or $result -notmatch '(?m)^OK \(1 test\)\s*$' -or
+        $result -notmatch '(?m)^INSTRUMENTATION_CODE: -1\s*$' -or
+        $result -notmatch ('(?m)^INSTRUMENTATION_STATUS: class=' + [regex]::Escape($TestClass) + '\s*$') -or
+        $result -notmatch '(?m)^INSTRUMENTATION_STATUS_CODE: 0\s*$' -or
+        $result -match '(?m)^INSTRUMENTATION_STATUS_CODE: -[1-9][0-9]*\s*$') {
+        throw "Android instrumentation $Phase did not report one successful test; output withheld to protect fixture credentials."
+    }
+    Write-Host "Android sync scenario ${Phase}: OK."
+}
+
 if (([bool]$AppApk) -ne ([bool]$TestApk)) {
     throw 'Provide both -AppApk and -TestApk, or neither to build the syncLab APKs.'
+}
+if ($CrossPlatform -and $FaultScenario -ne 'RoundTrip') {
+    throw 'Choose either -CrossPlatform or a named -FaultScenario.'
 }
 if ((@((Invoke-Adb @('get-state')) | ForEach-Object { "$_".Trim() }) -join '') -ne 'device') {
     throw 'The supplied emulator is not online.'
@@ -90,9 +115,10 @@ $server = $null
 $reverseOwned = $false
 
 try {
-    $server = Start-Job -ArgumentList $repo, $mavenPath, $fixture -ScriptBlock {
-        param($repo, $mavenPath, $fixture)
+    $server = Start-Job -ArgumentList $repo, $mavenPath, $fixture, $FaultScenario -ScriptBlock {
+        param($repo, $mavenPath, $fixture, $FaultScenario)
         $env:READER_ANDROID_SYNC_FIXTURE_DIR = $fixture
+        $env:READER_ANDROID_SYNC_FAULT_SCENARIO = $FaultScenario
         Set-Location -LiteralPath $repo
         $null = @(& $mavenPath -B -ntp -f product/server/pom.xml '-Dtest=AndroidSyncFixtureTest' test 2>&1)
         if ($LASTEXITCODE -ne 0) { throw 'Android server fixture failed.' }
@@ -148,21 +174,28 @@ try {
         Invoke-WindowsPhase -Phase 'windows-seed' -Settings $windowsSettings
     }
 
-    $instrumentation = @(& $adbPath -s $EmulatorSerial shell am instrument -w -r `
-        -e class $testClass `
-        -e origin $credentials.origin `
-        -e sessionId $android.sessionId `
-        -e deviceId $android.deviceId `
-        -e accessToken $android.accessToken @testArguments `
-        reader.androidapp.synclab.test/androidx.test.runner.AndroidJUnitRunner 2>&1)
-    $instrumentationExit = $LASTEXITCODE
-    $result = ($instrumentation | ForEach-Object { "$_" }) -join "`n"
-    $testCount = [regex]::Match($result, '(?m)^OK \(([1-9][0-9]*) tests?\)\s*$')
-    if ($instrumentationExit -ne 0 -or !$testCount.Success -or
-        $result -notmatch '(?m)^INSTRUMENTATION_CODE: -1\s*$' -or
-        $result -notmatch ('(?m)^INSTRUMENTATION_STATUS: class=' + [regex]::Escape($testClass) + '\s*$') -or
-        $result -match '(?m)^INSTRUMENTATION_STATUS_CODE: -[1-9][0-9]*\s*$') {
-        throw 'Android instrumentation did not report a successful test run; output withheld to protect fixture credentials.'
+    if ($FaultScenario -ne 'RoundTrip') {
+        $testClass = "reader.androidapp.ProgressLab${FaultScenario}DeviceTest"
+    }
+    if ($FaultScenario -eq 'Epoch') {
+        $runId = [Guid]::NewGuid().ToString()
+        $epochArgs = $testArguments + @('-e', 'faultRunId', $runId)
+        Invoke-AndroidScenario $testClass $android ($epochArgs + @('-e', 'faultPhase', 'prepare')) 'Epoch/prepare'
+        [IO.File]::WriteAllText((Join-Path $fixture 'advance-epoch'), 'advance')
+        $epochReady = Join-Path $fixture 'epoch-advanced'
+        $transition = [Diagnostics.Stopwatch]::StartNew()
+        while (!(Test-Path -LiteralPath $epochReady -PathType Leaf)) {
+            if ($server.State -ne 'Running' -or $transition.Elapsed.TotalSeconds -ge 30) {
+                throw 'The isolated sync gateway did not advance its epoch.'
+            }
+            Start-Sleep -Milliseconds 100
+        }
+        $epoch = (Get-Content -LiteralPath $epochReady -Raw).Trim()
+        if ($epoch -ne '2') { throw 'Unexpected isolated fixture epoch.' }
+        Invoke-AndroidScenario $testClass $android ($epochArgs + @('-e', 'faultPhase', 'verify')) 'Epoch/verify'
+    } else {
+        $phase = if ($CrossPlatform) { 'CrossPlatform' } else { $FaultScenario }
+        Invoke-AndroidScenario $testClass $android $testArguments $phase
     }
 
     if ($CrossPlatform) { Invoke-WindowsPhase -Phase 'windows-confirm' -Settings $windowsSettings }
@@ -173,7 +206,7 @@ try {
     if (!$completed -or $completed.State -ne 'Completed') {
         throw 'Maven did not confirm the Android sync scenario.'
     }
-    Write-Host "Android sync instrumentation: OK ($($testCount.Groups[1].Value) tests). Server fixture passed."
+    Write-Host 'Server fixture passed.'
 }
 finally {
     if ($reverseOwned) {
@@ -188,7 +221,7 @@ finally {
         $null = Receive-Job -Job $server -ErrorAction SilentlyContinue
         Remove-Job -Job $server -Force
     }
-    $files = @('ready.tmp', 'ready.json', 'done.tmp', 'done')
+    $files = @('ready.tmp', 'ready.json', 'done.tmp', 'done', 'advance-epoch', 'epoch-advanced.tmp', 'epoch-advanced')
     if ($CrossPlatform -and $sampleId) {
         $files += @('windows.sqlite', 'windows.sqlite-shm', 'windows.sqlite-wal', 'windows.sqlite-journal',
             'windows-seed.json', 'windows-seed.json.tmp', 'windows-confirm.json', 'windows-confirm.json.tmp',
