@@ -17,12 +17,58 @@ class LocalExportDeviceTest {
     private val testId = "export-test-${UUID.randomUUID()}"
     private val databaseName = "$testId.db"
     private val storageRoot = File(context.cacheDir, testId)
+    private val deliveryTargets = mutableListOf<Uri>()
 
     private fun library() = LocalLibrary(context, databaseName, storageRoot)
+    private fun deliveryTarget() = Uri.parse("content://reader.androidapp.test.export/${UUID.randomUUID()}")
 
     @After fun cleanFixture() {
+        deliveryTargets.forEach { context.contentResolver.delete(it, null, null) }
         context.deleteDatabase(databaseName)
         storageRoot.deleteRecursively()
+    }
+
+    @Test fun contentProviderDeliveryTruncatesTargetAndDoesNotRepeatAfterReopen() {
+        val target = deliveryTarget().also(deliveryTargets::add)
+        context.contentResolver.openOutputStream(target, "wt")!!.use { it.write("Old content".repeat(40).toByteArray()) }
+        val exportId = library().use { library ->
+            val imported = library.stageImport("notes.txt", false) { "Some text".byteInputStream() }
+            library.processImport(imported) { false }
+            library.addNote(library.documents().single(), 0, "中文笔记")
+            library.stageExport(imported).also { assertTrue(library.setExportTarget(it, target)) }
+        }
+        library().use { it.deliverExport(exportId) }
+        assertEquals("# 阅读笔记\n\n## 段落 0\n\n    中文笔记\n\n",
+            context.contentResolver.openInputStream(target)!!.bufferedReader().use { it.readText() })
+        context.contentResolver.openOutputStream(target, "wt")!!.use { it.write("User changed target".toByteArray()) }
+        library().use { reopened ->
+            assertEquals(EXPORT_DELIVERED, reopened.exportTasks().single().state)
+            reopened.deliverExport(exportId)
+            assertEquals(EXPORT_DELIVERED, reopened.exportTasks().single().state)
+            assertEquals("User changed target",
+                context.contentResolver.openInputStream(target)!!.bufferedReader().use { it.readText() })
+            assertTrue(reopened.discardExport(exportId))
+        }
+    }
+
+    @Test fun providerOpenFailurePreservesSnapshotAndPreventsAutomaticRetry() {
+        val exportId = library().use { library ->
+            val imported = library.stageImport("notes.txt", false) { "Some text".byteInputStream() }
+            library.processImport(imported) { false }
+            library.addNote(library.documents().single(), 0, "Keep this")
+            library.stageExport(imported).also {
+                assertTrue(library.setExportTarget(it, Uri.parse("content://reader.androidapp.test.export/reject")))
+            }
+        }
+        library().use { it.deliverExport(exportId) }
+        library().use { reopened ->
+            assertEquals(EXPORT_UNCERTAIN, reopened.exportTasks().single().state)
+            assertTrue(File(storageRoot, "exports/$exportId.md").readText().contains("Keep this"))
+            reopened.deliverExport(exportId)
+            assertEquals(EXPORT_UNCERTAIN, reopened.exportTasks().single().state)
+            assertTrue(reopened.discardExport(exportId))
+            assertFalse(File(storageRoot, "exports/$exportId.md").exists())
+        }
     }
 
     @Test fun snapshotSurvivesReopenAndDoesNotIncludeLaterNotes() {
