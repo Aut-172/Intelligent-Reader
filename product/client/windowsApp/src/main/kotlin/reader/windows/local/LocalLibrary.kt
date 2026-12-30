@@ -1,5 +1,6 @@
 package reader.windows.local
 
+import java.awt.image.BufferedImage
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -51,6 +52,19 @@ class LocalLibrary(database: Path, private val clock: Clock = Clock.systemUTC())
     }
 
     fun documents(): List<Document> = storage.read { db -> db.rows("$DOCUMENT_SELECT ORDER BY d.title,d.id", map = ::document) }
+
+    fun pdfPage(documentId: String, expectedVersion: String, page: Int): BufferedImage {
+        require(page in 1..500) { "PDF_PAGE_OUT_OF_RANGE" }
+        val source = storage.read { db ->
+            db.rows("""SELECT v.format,v.content FROM document d JOIN version v ON v.hash=d.current_hash
+                WHERE d.id=? AND d.current_hash=?""", documentId, expectedVersion) {
+                getString(1) to getBytes(2)
+            }.singleOrNull()
+        } ?: throw IllegalArgumentException("DOCUMENT_VERSION_CHANGED_REFRESH")
+        require(source.first == Format.PDF.name) { "NOT_A_PDF" }
+        require(source.second.size <= MAX_FILE_BYTES) { "FILE_LIMIT_EXCEEDED" }
+        return PdfPagePreview.render(source.second, page)
+    }
 
     fun tasks(): List<Task> = storage.read { db ->
         db.rows("SELECT id,version_hash,status,attempts,failure FROM task ORDER BY rowid") {

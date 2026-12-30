@@ -27,6 +27,8 @@ class ReaderContentTest {
         assertEquals(3, rendered.ordinalAt(rendered.text.indexOf("[3]")))
         assertEquals(3, rendered.ordinalAt(rendered.text.indexOf("First paragraph") + 5))
         assertEquals(8, rendered.ordinalAt(rendered.text.indexOf("Second paragraph") + 5))
+        assertEquals(2, rendered.pageAt(rendered.text.indexOf("Second paragraph") + 5))
+        assertNull(rendered.pageAt(rendered.text.indexOf("Notes")))
         assertNull(rendered.ordinalAt(rendered.text.indexOf("Notes")))
         assertEquals(rendered.text.indexOf("[8]"), rendered.resumeOffset(document.version))
     }

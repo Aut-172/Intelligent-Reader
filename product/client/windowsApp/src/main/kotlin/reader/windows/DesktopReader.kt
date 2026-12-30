@@ -16,6 +16,7 @@ import javax.swing.JButton
 import javax.swing.JCheckBox
 import javax.swing.JFileChooser
 import javax.swing.JFrame
+import javax.swing.ImageIcon
 import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JOptionPane
@@ -66,6 +67,7 @@ private class DesktopReader {
         button("Read document") { selected()?.let(::read) }
         button("Retry parsing") { retryParsing() }
         button("Outline", actions) { showOutline() }
+        button("Preview PDF page", actions) { previewPdfPage() }
         navigation.add(query)
         navigation.add(searchAll)
         button("Search") {
@@ -164,6 +166,36 @@ private class DesktopReader {
     }
 
     private fun selected() = documents.getOrNull(list.selectedIndex)
+
+    private fun previewPdfPage() {
+        val document = selected() ?: return
+        val currentPage = displayedContent?.takeIf { displayedDocument == document }
+            ?.let { it.pageAt(content.caretPosition) }
+        val page = JOptionPane.showInputDialog(window, "PDF page number (1–500):", currentPage ?: 1)
+            ?.toString()?.toIntOrNull() ?: return
+        if (page !in 1..500) {
+            status.text = "PDF_PAGE_OUT_OF_RANGE"
+            return
+        }
+        load { library -> library.pdfPage(document.id, document.version, page) }.then { image ->
+            try {
+                if (selected() == document && window.isDisplayable) {
+                    val label = JLabel(ImageIcon(image))
+                    val panel = JPanel(BorderLayout()).apply {
+                        add(JLabel("Original local PDF · page $page · page only; no coordinate highlight"), BorderLayout.NORTH)
+                        add(JScrollPane(label).apply { preferredSize = Dimension(850, 650) }, BorderLayout.CENTER)
+                    }
+                    try {
+                        JOptionPane.showMessageDialog(window, panel, "PDF page preview", JOptionPane.PLAIN_MESSAGE)
+                    } finally {
+                        label.icon = null
+                    }
+                }
+            } finally {
+                image.flush()
+            }
+        }
+    }
 
     private fun retryParsing() {
         val document = displayedDocument?.takeIf { it == selected() } ?: run {
@@ -557,8 +589,10 @@ internal class DemoQueryState(val id: String) {
 internal data class BlockAnchor(val ordinal: Int, val start: Int, val bodyStart: Int, val end: Int)
 
 internal data class ReaderContent(val text: String, val anchors: List<BlockAnchor>, val position: Position?,
-                                  val outline: DocumentOutline) {
+                                  val outline: DocumentOutline, val pages: Map<Int, Int>) {
     fun ordinalAt(offset: Int): Int? = anchors.firstOrNull { offset >= it.start && offset < it.end }?.ordinal
+
+    fun pageAt(offset: Int): Int? = ordinalAt(offset)?.let(pages::get)
 
     fun offsetAt(ordinal: Int): Int? = anchors.firstOrNull { it.ordinal == ordinal }?.start
 
@@ -604,5 +638,7 @@ internal fun renderReaderContent(document: Document, blocks: List<Block>, notes:
         if (notes.isNotEmpty()) appendLine("\nNotes")
         notes.forEach { appendLine("[${it.ordinal}${if (it.stale) ", stale" else ""}] ${it.text}") }
     }
-    return ReaderContent(text, anchors, position, documentOutline(blocks))
+    return ReaderContent(text, anchors, position, documentOutline(blocks), blocks.mapNotNull { block ->
+        block.page?.let { block.ordinal to it }
+    }.toMap())
 }
