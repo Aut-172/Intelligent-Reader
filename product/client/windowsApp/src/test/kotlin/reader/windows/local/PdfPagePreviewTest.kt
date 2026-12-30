@@ -76,6 +76,26 @@ class PdfPagePreviewTest {
             library.pdfPage(document.id, document.version, 1)
         }.message)
     }
+
+    @Test fun rendersViewportSizedOriginalPagesFromStoredCopy() {
+        val file = root.resolve("wide.pdf")
+        pdf(file, PDRectangle(1200f, 800f), PDRectangle.LETTER)
+        val document = library.import(file)
+        file.deleteExisting()
+        assertEquals(2, library.pdfPageCount(document.id, document.version))
+        library.pdfPage(document.id, document.version, 1, 2400, 4096).useImage { image ->
+            assertEquals(2400, image.width)
+            assertEquals(1600, image.height)
+        }
+        library.pdfPage(document.id, document.version, 2, 1000, 600).useImage { image ->
+            assertTrue(image.width <= 1000)
+            assertTrue(image.height <= 600)
+            assertEquals(Color.RED.rgb, image.getRGB(image.width / 2, image.height / 2))
+        }
+        assertEquals("PDF_RENDER_SIZE_OUT_OF_RANGE", assertFailsWith<IllegalArgumentException> {
+            library.pdfPage(document.id, document.version, 1, 4097, 100)
+        }.message)
+    }
 }
 
 private inline fun java.awt.image.BufferedImage.useImage(block: (java.awt.image.BufferedImage) -> Unit) {

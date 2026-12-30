@@ -38,7 +38,6 @@ import javax.swing.JButton
 import javax.swing.JCheckBox
 import javax.swing.JFileChooser
 import javax.swing.JFrame
-import javax.swing.ImageIcon
 import javax.swing.JLabel
 import javax.swing.JLayeredPane
 import javax.swing.JList
@@ -61,15 +60,15 @@ import javax.swing.text.SimpleAttributeSet
 import javax.swing.text.StyleConstants
 
 internal object ReaderPalette {
-    val background = Color(0xF8F4EC)
-    val paper = Color(0xFFFDF8)
+    val background = Color(0xFAF2E8)
+    val paper = Color(0xFFF9F1)
     val ink = Color(0x302E29)
     val muted = Color(0x5B594F)
-    val green = Color(0x245E55)
-    val greenTint = Color(0xE3EEE7)
-    val line = Color(0xD4CCBD)
-    val interfaceFont = Font(ReaderFonts.family, Font.PLAIN, 14)
-    val readingFont = Font(ReaderFonts.family, Font.PLAIN, 19)
+    val green = Color(0x875028)
+    val greenTint = Color(0xF4DFC6)
+    val line = Color(0xDCC7B2)
+    val interfaceFont = Font(ReaderFonts.family, Font.PLAIN, 16)
+    val readingFont = Font(ReaderFonts.family, Font.PLAIN, 20)
 }
 
 internal fun openDesktopReader(mode: DesktopLaunchMode = DesktopLaunchMode.LIBRARY) = SwingUtilities.invokeLater {
@@ -89,7 +88,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
     private val annotationPainter = DefaultHighlighter.DefaultHighlightPainter(Color(0xF4E6BB))
     private val status = JLabel("正在打开本地书架…")
     private val shelfCount = JLabel("本地书籍")
-    private val query = JTextField(18)
+    private val query = JTextField(23)
     private val searchAll = JCheckBox("跨文档")
     private val searchCounter = JLabel("0/0 结果")
     private val previousHit = JButton("↑")
@@ -97,18 +96,18 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
     private var searchHits = emptyList<SearchHit>()
     private var searchIndex = -1
     private var activeSearch: String? = null
+    private var semanticResults = false
+    private val semanticPainter = DefaultHighlighter.DefaultHighlightPainter(Color(0xFBE4C7))
     private val readerCards = JPanel(CardLayout())
-    private val originalImage = JLabel().apply { horizontalAlignment = JLabel.CENTER }
-    private val originalTitle = JLabel()
+    private val originalContainer = JPanel(BorderLayout())
+    private var originalView: PdfOriginalView? = null
     private val pdfControls = JPanel(FlowLayout(FlowLayout.LEADING, 8, 4))
-    private val pageControls = JPanel(FlowLayout(FlowLayout.LEADING, 6, 0))
     private var originalMode = false
     private var originalPage = 1
     private val markdownSources = mutableMapOf<Pair<String, String>, Path>()
     private val chatPanel = JPanel(BorderLayout(0, 10))
     private val chatHistory = JTextArea()
     private val chatSources = JPanel(FlowLayout(FlowLayout.LEADING, 6, 2))
-    private val chatEvidence = JTextField()
     private val chatQuestion = JTextField()
     private val chatAcross = JCheckBox("跨文档选取证据")
     private val buttons = mutableListOf<JButton>()
@@ -134,7 +133,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             javax.swing.UIManager.put("OptionPane.${key}ButtonText", label)
         }
         val bar = JPanel(BorderLayout()).apply { background = ReaderPalette.paper }
-        val heading = JLabel("智能阅读器").apply {
+        val heading = JLabel("阅读").apply {
             font = ReaderPalette.interfaceFont.deriveFont(Font.BOLD, 19f)
             foreground = ReaderPalette.ink
             border = EmptyBorder(15, 24, 9, 24)
@@ -163,7 +162,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         }
         fun menu(label: String): JPopupMenu {
             val popup = JPopupMenu().apply { background = ReaderPalette.paper }
-            button("$label ▾", navigation) { }.apply {
+            button(label, navigation) { }.apply {
                 addActionListener { popup.show(this, 0, height) }
             }
             return popup
@@ -304,7 +303,6 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         button("智能问答", navigation) {
             chatPanel.isVisible = !chatPanel.isVisible
             if (chatPanel.isVisible) {
-                if (chatEvidence.text.isBlank()) chatEvidence.text = query.text
                 chatAcross.isSelected = searchAll.isSelected
                 chatQuestion.requestFocusInWindow()
             }
@@ -372,7 +370,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                     alignmentX = 0f
                 })
                 add(shelfCount.apply {
-                    font = ReaderPalette.interfaceFont.deriveFont(12f)
+                    font = ReaderPalette.interfaceFont.deriveFont(14f)
                     foreground = ReaderPalette.muted
                     alignmentX = 0f
                 })
@@ -387,11 +385,6 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             pdfControls.border = EmptyBorder(3, 12, 3, 12)
             button("文本模式", pdfControls) { showTextMode() }
             button("原页模式", pdfControls) { previewPdfPage() }
-            pageControls.background = ReaderPalette.paper
-            button("上一页", pageControls) { displayedDocument?.let { previewPdfPage(it, originalPage - 1) } }
-            button("下一页", pageControls) { displayedDocument?.let { previewPdfPage(it, originalPage + 1) } }
-            pageControls.add(originalTitle.apply { font = ReaderPalette.interfaceFont })
-            pdfControls.add(pageControls)
             add(pdfControls, BorderLayout.NORTH)
             content.apply {
                 font = ReaderPalette.readingFont
@@ -411,12 +404,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                 viewport.addChangeListener { if (annotationButton.isVisible) updateAnnotationAction() }
                 verticalScrollBar.unitIncrement = 22
             }, "text")
-            readerCards.add(JScrollPane(originalImage).apply {
-                styleReaderScrollPane(this)
-                border = null
-                viewport.background = ReaderPalette.paper
-                verticalScrollBar.unitIncrement = 22
-            }, "original")
+            readerCards.add(originalContainer, "original")
             add(readerCards, BorderLayout.CENTER)
         }
         val readingArea = JPanel(BorderLayout()).apply {
@@ -425,7 +413,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             add(page, BorderLayout.CENTER)
             addComponentListener(object : ComponentAdapter() {
                 override fun componentResized(event: ComponentEvent) {
-                    val side = maxOf(24, (width - 820) / 2)
+                    val side = maxOf(24, (width - 960) / 2)
                     border = EmptyBorder(20, side, 20, side)
                 }
             })
@@ -442,7 +430,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             add(chatPanel, BorderLayout.EAST)
         }, BorderLayout.CENTER)
         status.apply {
-            font = ReaderPalette.interfaceFont.deriveFont(12f)
+            font = ReaderPalette.interfaceFont.deriveFont(14f)
             foreground = ReaderPalette.muted
             background = ReaderPalette.paper
             isOpaque = true
@@ -450,8 +438,8 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             accessibleContext.accessibleName = "本地工作区状态"
         }
         window.contentPane.add(status, BorderLayout.SOUTH)
-        window.minimumSize = Dimension(840, 550)
-        window.size = Dimension(1160, 760)
+        window.minimumSize = Dimension(1000, 620)
+        window.size = Dimension(1380, 820)
         window.setLocationByPlatform(true)
         window.isVisible = true
         refresh()
@@ -462,7 +450,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
     private fun configureChatPanel() {
         chatPanel.background = ReaderPalette.paper
         chatPanel.border = BorderFactory.createMatteBorder(0, 1, 0, 0, ReaderPalette.line)
-        chatPanel.preferredSize = Dimension(315, 0)
+        chatPanel.preferredSize = Dimension(390, 0)
         chatPanel.isVisible = false
         chatHistory.isEditable = false
         chatHistory.lineWrap = true
@@ -471,8 +459,9 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         chatHistory.background = ReaderPalette.background
         chatHistory.foreground = ReaderPalette.ink
         chatHistory.border = EmptyBorder(10, 10, 10, 10)
-        chatPanel.add(JLabel("AI 问答（仅发送已确认证据）").apply {
-            font = ReaderPalette.interfaceFont.deriveFont(Font.BOLD, 16f)
+        chatPanel.add(JLabel("本地问答").apply {
+            font = ReaderPalette.interfaceFont.deriveFont(Font.BOLD, 18f)
+            foreground = ReaderPalette.ink
             border = EmptyBorder(14, 14, 6, 14)
         }, BorderLayout.NORTH)
         chatPanel.add(JScrollPane(chatHistory).apply { styleReaderScrollPane(this) }, BorderLayout.CENTER)
@@ -480,23 +469,22 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             background = ReaderPalette.paper
             border = EmptyBorder(8, 12, 12, 12)
-            add(JLabel("先用本地检索选取证据："))
-            add(chatEvidence)
-            add(chatAcross)
-            add(JLabel("问题："))
+            add(JLabel("问题（也用于本地证据检索）："))
             add(chatQuestion)
-            val ask = JButton("发送问题").apply { styleButton(this, true) }
+            add(chatAcross)
+            val ask = JButton("提问").apply { styleButton(this, true) }
             ask.addActionListener { submitChatQuestion() }
             add(ask)
             add(cancelDemoButton)
             add(chatSources)
         }
-        listOf(chatEvidence, chatQuestion).forEach { field ->
-            field.font = ReaderPalette.interfaceFont
-            field.background = ReaderPalette.background
-            field.border = BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(ReaderPalette.line),
-                EmptyBorder(7, 8, 7, 8))
-        }
+        chatQuestion.font = ReaderPalette.interfaceFont
+        chatQuestion.background = ReaderPalette.background
+        chatQuestion.foreground = ReaderPalette.ink
+        chatQuestion.border = BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(ReaderPalette.line),
+            EmptyBorder(9, 10, 9, 10))
+        chatQuestion.accessibleContext.accessibleDescription = "输入问题；留空时复用顶部搜索词，本地检索证据后确认发送"
+        chatQuestion.addActionListener { submitChatQuestion() }
         chatAcross.font = ReaderPalette.interfaceFont
         chatAcross.background = ReaderPalette.paper
         styleReaderCheckBox(chatAcross)
@@ -505,10 +493,9 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
 
     private fun submitChatQuestion() {
         if (loading) return
-        val question = chatQuestion.text.trim()
-        val phrase = chatEvidence.text.trim()
-        if (phrase.isBlank() || question.isBlank()) {
-            chatHistory.append("\n请先填写证据检索词和问题。\n")
+        val question = resolveChatQuestion(chatQuestion.text, query.text)
+        if (question.isBlank()) {
+            chatHistory.append("\n请输入问题，或先填写顶部搜索词。\n")
             return
         }
         if (offlineDemo) {
@@ -523,7 +510,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             chatHistory.append("\n问答未启用：请由演示环境显式开启问答开关。\n")
             return
         }
-        askDemoWithInputs(document, phrase, question, chatAcross.isSelected)
+        askDemoWithInputs(document, question, question, chatAcross.isSelected)
     }
 
     private fun updateAnnotationAction() {
@@ -592,35 +579,26 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             status.text = "无法打开该页。"
             return
         }
-        load { library -> library.pdfPage(document.id, document.version, page) }.then(onFailure = {
-            status.text = "无法打开第 $page 页，请确认页码有效。"
-        }) { image ->
-            if (displayedDocument != document || !window.isDisplayable) {
-                image.flush()
-            } else {
-                releaseOriginal()
-                originalImage.icon = ImageIcon(image)
-                (originalImage.parent as? javax.swing.JViewport)?.viewPosition = java.awt.Point()
-                originalPage = page
-                originalMode = true
-                originalTitle.text = "第 $page 页"
-                pageControls.isVisible = true
-                annotationButton.isVisible = false
-                (readerCards.layout as CardLayout).show(readerCards, "original")
-                status.text = "本地 PDF 原页；请切换到文本模式选字和批注。"
-            }
+        if (displayedDocument != document) return
+        val view = originalView ?: PdfOriginalView(database, document,
+            onPageChanged = { originalPage = it },
+            onError = { status.text = "无法打开 PDF 页面：$it" }).also {
+            originalView = it
+            originalContainer.add(it, BorderLayout.CENTER)
+            originalContainer.revalidate()
         }
-    }
-
-    private fun releaseOriginal() {
-        (originalImage.icon as? ImageIcon)?.image?.flush()
-        originalImage.icon = null
+        originalMode = true
+        annotationButton.isVisible = false
+        (readerCards.layout as CardLayout).show(readerCards, "original")
+        status.text = "本地 PDF 原页；切换到文本模式可选字和批注。"
+        view.open(page)
     }
 
     private fun showTextMode() {
         originalMode = false
-        pageControls.isVisible = false
-        releaseOriginal()
+        originalView?.close()
+        originalView = null
+        originalContainer.removeAll()
         (readerCards.layout as CardLayout).show(readerCards, "text")
     }
 
@@ -668,7 +646,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
     private fun askDemoWithInputs(document: Document, phrase: String, question: String, allBooks: Boolean) {
         if (loading) return
         if (phrase.length !in 1..200 || question.length !in 1..600) {
-            chatHistory.append("证据检索词最多 200 字，问题最多 600 字。\n")
+            chatHistory.append("问题最多 200 字（同时用于本地证据检索）。\n")
             return
         }
         chatHistory.append("\n问题：$question\n正在本地选取证据…\n")
@@ -867,10 +845,11 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         }
     }
 
-    private fun showSearchResults(hits: List<SearchHit>, phrase: String) {
+    private fun showSearchResults(hits: List<SearchHit>, phrase: String, semantic: Boolean = false) {
         if (query.text.trim() != phrase) return
         searchHits = hits
         activeSearch = phrase
+        semanticResults = semantic
         searchIndex = -1
         updateSearchControls()
         if (hits.isEmpty()) status.text = "没有找到匹配的内容。"
@@ -880,6 +859,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
     private fun resetSearch() {
         searchHits = emptyList()
         activeSearch = null
+        semanticResults = false
         searchIndex = -1
         updateSearchControls()
     }
@@ -908,12 +888,14 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         } finally {
             selectingSearchHit = false
         }
-        read(documents[bookIndex], hit.block.ordinal, searchPhrase = activeSearch,
+        read(documents[bookIndex], hit.block.ordinal, searchPhrase = if (semanticResults) null else activeSearch,
+            semanticHit = semanticResults,
             previewPage = hit.block.page?.takeIf { originalMode })
     }
 
     private fun read(document: Document, targetOrdinal: Int? = null, evidence: Evidence? = null,
-                     searchPhrase: String? = null, note: Note? = null, previewPage: Int? = null) {
+                     searchPhrase: String? = null, note: Note? = null, previewPage: Int? = null,
+                     semanticHit: Boolean = false) {
         clearReader("正在打开文档…")
         val request = readerRequest
         val markdownBase = markdownSources[document.id to document.version]
@@ -951,8 +933,10 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                 pdfControls.isVisible = document.title.endsWith(".pdf", ignoreCase = true)
                 content.styledDocument = page.styled
                 content.highlighter.removeAllHighlights()
+                val semanticRange = targetOrdinal?.takeIf { semanticHit }?.let(rendered::blockBodyRange)
+                semanticRange?.let { content.highlighter.addHighlight(it.first, it.last + 1, semanticPainter) }
                 highlights.forEach { content.highlighter.addHighlight(it.range.first, it.range.last + 1, annotationPainter) }
-                val targetOffset = targetOrdinal?.let(rendered::offsetAt)
+                val targetOffset = semanticRange?.first ?: targetOrdinal?.let(rendered::offsetAt)
                 content.caretPosition = targetOffset ?: 0
                 selection?.let { range ->
                     content.select(range.first, range.last + 1)
@@ -962,6 +946,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                     selection != null && evidence != null -> "已定位到核验通过的引用。"
                     selection != null && note != null -> "已定位到批注选区。"
                     selection != null -> "已定位到匹配原文。"
+                    semanticHit && semanticRange != null -> "已标出语义检索命中段落（不代表原词匹配）。"
                     searchPhrase != null && targetOffset != null ->
                         "已定位到结果段落。"
                     targetOffset != null -> "已定位到阅读位置。"
@@ -1087,7 +1072,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         }) { hits ->
             modelsSelected = model
             status.text = "本机语义检索：${hits.size} 条结果，未发送文档或查询。"
-            showSearchResults(hits, phrase)
+            showSearchResults(hits, phrase, semantic = true)
         }
     }
 
@@ -1227,6 +1212,9 @@ internal class DemoQueryState(val id: String) {
 
 internal data class BlockAnchor(val ordinal: Int, val start: Int, val bodyStart: Int, val end: Int)
 
+internal fun resolveChatQuestion(question: String, search: String): String =
+    question.trim().ifEmpty { search.trim() }
+
 internal data class ReaderContent(val text: String, val anchors: List<BlockAnchor>, val position: Position?,
                                   val outline: DocumentOutline, val pages: Map<Int, Int>) {
     fun ordinalAt(offset: Int): Int? = anchors.firstOrNull { offset >= it.start && offset < it.end }?.ordinal
@@ -1234,6 +1222,12 @@ internal data class ReaderContent(val text: String, val anchors: List<BlockAncho
     fun pageAt(offset: Int): Int? = ordinalAt(offset)?.let(pages::get)
 
     fun offsetAt(ordinal: Int): Int? = anchors.firstOrNull { it.ordinal == ordinal }?.start
+
+    fun blockBodyRange(ordinal: Int): IntRange? {
+        val anchor = anchors.firstOrNull { it.ordinal == ordinal } ?: return null
+        val body = text.substring(anchor.bodyStart, anchor.end).trimEnd('\n')
+        return if (body.isEmpty()) null else anchor.bodyStart until anchor.bodyStart + body.length
+    }
 
     fun searchRange(ordinal: Int, phrase: String): IntRange? {
         val anchor = anchors.firstOrNull { it.ordinal == ordinal } ?: return null

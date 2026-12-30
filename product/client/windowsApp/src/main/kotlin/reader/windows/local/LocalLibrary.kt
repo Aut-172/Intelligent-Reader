@@ -53,8 +53,21 @@ class LocalLibrary(database: Path, private val clock: Clock = Clock.systemUTC())
 
     fun documents(): List<Document> = storage.read { db -> db.rows("$DOCUMENT_SELECT ORDER BY d.title,d.id", map = ::document) }
 
+    fun pdfPageCount(documentId: String, expectedVersion: String): Int =
+        PdfPagePreview.pageCount(pdfBytes(documentId, expectedVersion))
+
     fun pdfPage(documentId: String, expectedVersion: String, page: Int): BufferedImage {
         require(page in 1..500) { "PDF_PAGE_OUT_OF_RANGE" }
+        return PdfPagePreview.render(pdfBytes(documentId, expectedVersion), page)
+    }
+
+    fun pdfPage(documentId: String, expectedVersion: String, page: Int,
+                targetWidth: Int, targetHeight: Int): BufferedImage {
+        require(page in 1..500) { "PDF_PAGE_OUT_OF_RANGE" }
+        return PdfPagePreview.render(pdfBytes(documentId, expectedVersion), page, targetWidth, targetHeight)
+    }
+
+    private fun pdfBytes(documentId: String, expectedVersion: String): ByteArray {
         val source = storage.read { db ->
             db.rows("""SELECT v.format,v.content FROM document d JOIN version v ON v.hash=d.current_hash
                 WHERE d.id=? AND d.current_hash=?""", documentId, expectedVersion) {
@@ -63,7 +76,7 @@ class LocalLibrary(database: Path, private val clock: Clock = Clock.systemUTC())
         } ?: throw IllegalArgumentException("DOCUMENT_VERSION_CHANGED_REFRESH")
         require(source.first == Format.PDF.name) { "NOT_A_PDF" }
         require(source.second.size <= MAX_FILE_BYTES) { "FILE_LIMIT_EXCEEDED" }
-        return PdfPagePreview.render(source.second, page)
+        return source.second
     }
 
     fun tasks(): List<Task> = storage.read { db ->
