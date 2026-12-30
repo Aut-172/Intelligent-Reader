@@ -109,11 +109,11 @@ class LocalImportDeviceTest {
         }
     }
 
-    @Test fun v1UpgradeKeepsDocumentAndNoteAndCreatesBothNewTables() = verifyUpgrade(1)
+    @Test fun v1ToLatestKeepsDocumentAndNoteAndCreatesBothNewTables() = verifyUpgrade(1)
 
-    @Test fun v2UpgradeKeepsDocumentNoteAndPosition() = verifyUpgrade(2)
+    @Test fun v2ToLatestKeepsDocumentNoteAndPosition() = verifyUpgrade(2)
 
-    @Test fun v3UpgradeKeepsImportTasks() = verifyUpgrade(3)
+    @Test fun v3ToLatestKeepsImportTasks() = verifyUpgrade(3)
 
     private fun verifyUpgrade(oldVersion: Int) {
         val document = LocalDocument("existing", "Existing", false, "test-fingerprint")
@@ -130,7 +130,7 @@ class LocalImportDeviceTest {
             previous.version = oldVersion
         }
         library().use { library ->
-            assertEquals(4, library.writableDatabase.version)
+            assertEquals(5, library.writableDatabase.version)
             assertEquals(document, library.documents().single())
             assertEquals(LocalNote(2, "Fixture note"), library.notes(document).single())
             assertEquals(if (oldVersion >= 2) 2 else null, library.readingPosition(document))

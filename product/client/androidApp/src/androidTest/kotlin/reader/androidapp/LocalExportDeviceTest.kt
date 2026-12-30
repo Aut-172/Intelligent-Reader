@@ -112,7 +112,7 @@ class LocalExportDeviceTest {
         }
     }
 
-    @Test fun v3UpgradeKeepsLibraryAndPendingImportAndStagesExport() {
+    @Test fun v3ToLatestKeepsLibraryAndPendingImportAndStagesExport() {
         val documentId = UUID.randomUUID().toString()
         val pendingId = UUID.randomUUID().toString()
         val document = LocalDocument(documentId, "Existing", false, "existing-fingerprint")
@@ -132,7 +132,7 @@ class LocalExportDeviceTest {
         }
 
         val exportId = library().use { upgraded ->
-            assertEquals(4, upgraded.writableDatabase.version)
+            assertEquals(5, upgraded.writableDatabase.version)
             assertEquals(listOf(document), upgraded.documents())
             assertTrue(upgraded.blocks(document).any { it.text == "Existing text" })
             assertEquals(listOf(LocalNote(0, "Fixture note")), upgraded.notes(document))

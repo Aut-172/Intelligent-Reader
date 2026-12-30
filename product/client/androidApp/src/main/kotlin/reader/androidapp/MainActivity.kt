@@ -37,6 +37,7 @@ class MainActivity : Activity() {
     private lateinit var exportWork: LiveData<List<WorkInfo>>
     private lateinit var importQueue: LinearLayout
     private lateinit var exportQueue: LinearLayout
+    private lateinit var readingDraftQueue: LinearLayout
     private val importObserver = Observer<List<WorkInfo>> { refreshShelf() }
     private val exportObserver = Observer<List<WorkInfo>> { refreshShelf() }
     private lateinit var status: TextView
@@ -93,6 +94,9 @@ class MainActivity : Activity() {
         importQueue = column(content)
         content.addView(label("笔记导出任务"))
         exportQueue = column(content)
+        content.addView(label("阅读进度本机草稿（未绑定，不会联网）"))
+        content.addView(button("查看本机待发草稿") { refreshReadingDrafts() })
+        readingDraftQueue = column(content)
         content.addView(label("文档库"))
         shelf = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         shelfFilter = EditText(this).apply {
@@ -136,6 +140,7 @@ class MainActivity : Activity() {
         pages = column(content)
         selection = label("选择段落查看完整内容并添加笔记")
         content.addView(selection)
+        content.addView(button("将当前段落加入本机待发草稿") { stageSelectedReadingDraft() })
         content.addView(button("查看当前文档笔记（最近 20 条）") { loadNoteIndex() })
         noteIndex = column(content)
         content.addView(label("当前段落的笔记"))
@@ -158,6 +163,7 @@ class MainActivity : Activity() {
             library.exportTasks().filter { it.state == EXPORT_READY }.forEach { scheduler.enqueueExport(it.id) }
         }) {
             refreshShelf()
+            refreshReadingDrafts()
         }
     }
 
@@ -410,6 +416,33 @@ class MainActivity : Activity() {
         val document = current ?: return
         select(block, hit)
         perform({ library.saveReadingPosition(document, block.ordinal) }) { }
+    }
+
+    private fun stageSelectedReadingDraft() {
+        if (openingDocument) { status.text = "正在打开文档，请稍候"; return }
+        val document = current ?: run { status.text = "请先打开 TXT / Markdown 文档"; return }
+        val ordinal = selectedOrdinal ?: run { status.text = "请先选择段落"; return }
+        status.text = "正在保存本机草稿…"
+        perform({ library.stageReadingDraft(document, ordinal) }) {
+            status.text = "已保存本机待绑定草稿；未联网、未发送"
+            refreshReadingDrafts()
+        }
+    }
+
+    private fun refreshReadingDrafts() {
+        perform({ library.readingDrafts() }) { drafts ->
+            readingDraftQueue.removeAllViews()
+            if (drafts.isEmpty()) readingDraftQueue.addView(label("暂无本机草稿"))
+            drafts.forEach { draft ->
+                readingDraftQueue.addView(label("${draft.title} · 段落 ${draft.ordinal} · 待绑定（仅本机）"))
+                readingDraftQueue.addView(button("取消此草稿") {
+                    perform({ library.cancelReadingDraft(draft.id) }) { cancelled ->
+                        status.text = if (cancelled) "已取消本机草稿" else "草稿已不存在"
+                        refreshReadingDrafts()
+                    }
+                })
+            }
+        }
     }
 
     private fun loadNoteIndex() {

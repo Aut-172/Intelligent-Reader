@@ -31,6 +31,7 @@ class UserFacingFailure(message: String) : IOException(message)
 
 internal data class ImportTask(val id: String, val title: String, val markdown: Boolean, val error: String?, val canRetry: Boolean)
 internal data class ExportTask(val id: String, val count: Int, val state: String)
+internal data class ReadingDraft(val id: String, val documentId: String, val fingerprint: String, val title: String, val ordinal: Int)
 
 internal const val EXPORT_AWAITING = "awaiting_target"
 internal const val EXPORT_READY = "ready"
@@ -40,7 +41,7 @@ internal const val EXPORT_UNCERTAIN = "uncertain"
 
 class LocalLibrary internal constructor(
     private val context: Context, databaseName: String, private val storageRoot: File,
-) : SQLiteOpenHelper(context, databaseName, null, 4) {
+) : SQLiteOpenHelper(context, databaseName, null, 5) {
     constructor(context: Context) : this(context, "library.db", context.filesDir)
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -54,14 +55,18 @@ class LocalLibrary internal constructor(
         db.execSQL(IMPORT_TASKS_SCHEMA)
         db.execSQL(EXPORT_TASKS_SCHEMA)
         db.execSQL(EXPORT_TARGET_INDEX)
+        db.execSQL(READING_DRAFTS_SCHEMA)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..3 && newVersion == 4) { "Unsupported library schema: $oldVersion -> $newVersion" }
+        check(oldVersion in 1..4 && newVersion == 5) { "Unsupported library schema: $oldVersion -> $newVersion" }
         if (oldVersion == 1) db.execSQL(READING_POSITIONS_SCHEMA)
         if (oldVersion < 3) db.execSQL(IMPORT_TASKS_SCHEMA)
-        db.execSQL(EXPORT_TASKS_SCHEMA)
-        db.execSQL(EXPORT_TARGET_INDEX)
+        if (oldVersion < 4) {
+            db.execSQL(EXPORT_TASKS_SCHEMA)
+            db.execSQL(EXPORT_TARGET_INDEX)
+        }
+        db.execSQL(READING_DRAFTS_SCHEMA)
     }
 
     internal fun stageImport(uri: Uri): String {
@@ -435,6 +440,60 @@ class LocalLibrary internal constructor(
         check(writableDatabase.replaceOrThrow("reading_positions", null, values) != -1L)
     }
 
+    internal fun stageReadingDraft(document: LocalDocument, ordinal: Int): String {
+        if (ordinal < 0) throw UserFacingFailure("请选择有效段落")
+        val valid = readableDatabase.rawQuery(
+            "SELECT 1 FROM documents WHERE id = ? AND fingerprint = ? AND markdown = ?",
+            arrayOf(document.id, document.fingerprint, if (document.markdown) "1" else "0"),
+        ).use { it.moveToFirst() }
+        if (!valid || blocks(document).none { it.ordinal == ordinal }) {
+            throw UserFacingFailure("文档或段落已变化，请重新打开")
+        }
+        val database = writableDatabase
+        database.beginTransaction()
+        try {
+            val existing = database.rawQuery(
+                "SELECT id FROM reading_drafts WHERE document_id = ? AND fingerprint = ? AND ordinal = ?",
+                arrayOf(document.id, document.fingerprint, ordinal.toString()),
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+            if (existing != null) {
+                database.setTransactionSuccessful()
+                return existing
+            }
+            val count = database.rawQuery("SELECT count(*) FROM reading_drafts", null).use { cursor ->
+                check(cursor.moveToFirst())
+                cursor.getInt(0)
+            }
+            if (count >= MAX_READING_DRAFTS) throw UserFacingFailure("本机待发草稿已达 50 条，请先取消部分草稿")
+            val id = UUID.randomUUID().toString()
+            database.insertOrThrow("reading_drafts", null, ContentValues().apply {
+                put("id", id)
+                put("document_id", document.id)
+                put("fingerprint", document.fingerprint)
+                put("ordinal", ordinal)
+                put("created_at", System.currentTimeMillis())
+            })
+            database.setTransactionSuccessful()
+            return id
+        } finally {
+            database.endTransaction()
+        }
+    }
+
+    internal fun readingDrafts(): List<ReadingDraft> = readableDatabase.rawQuery(
+        "SELECT r.id, r.document_id, r.fingerprint, d.title, r.ordinal " +
+            "FROM reading_drafts r JOIN documents d ON d.id = r.document_id " +
+            "ORDER BY r.created_at DESC, r.rowid DESC", null,
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(ReadingDraft(cursor.getString(0), cursor.getString(1),
+                cursor.getString(2), cursor.getString(3), cursor.getInt(4)))
+        }
+    }
+
+    internal fun cancelReadingDraft(id: String): Boolean =
+        writableDatabase.delete("reading_drafts", "id = ?", arrayOf(id)) == 1
+
     fun addNote(document: LocalDocument, ordinal: Int, body: String) {
         val text = body.trim()
         require(text.isNotEmpty() && text.length <= 4000) { "笔记须为 1–4000 字" }
@@ -470,6 +529,7 @@ class LocalLibrary internal constructor(
         private const val MAX_SEARCH_DOCUMENTS = 20
         private const val MAX_SEARCH_BYTES = 8 * 1024 * 1024
         private const val MAX_SEARCH_HITS = 30
+        private const val MAX_READING_DRAFTS = 50
         private const val EXPORT_TASKS_SCHEMA = """CREATE TABLE export_tasks (
             id TEXT NOT NULL PRIMARY KEY,
             note_count INTEGER NOT NULL,
@@ -483,6 +543,14 @@ class LocalLibrary internal constructor(
             document_id TEXT NOT NULL PRIMARY KEY REFERENCES documents(id),
             fingerprint TEXT NOT NULL,
             ordinal INTEGER NOT NULL CHECK (ordinal >= 0)
+        )"""
+        private const val READING_DRAFTS_SCHEMA = """CREATE TABLE reading_drafts (
+            id TEXT NOT NULL PRIMARY KEY,
+            document_id TEXT NOT NULL REFERENCES documents(id),
+            fingerprint TEXT NOT NULL,
+            ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+            created_at INTEGER NOT NULL,
+            UNIQUE (document_id, fingerprint, ordinal)
         )"""
         private const val IMPORT_TASKS_SCHEMA = """CREATE TABLE import_tasks (
             id TEXT NOT NULL PRIMARY KEY,
