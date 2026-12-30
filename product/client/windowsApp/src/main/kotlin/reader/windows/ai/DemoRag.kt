@@ -37,31 +37,41 @@ internal data class Answer(val text: String, val citations: List<Citation>) {
 
 internal class DemoRag(private val library: LocalLibrary, private val gateway: Gateway) {
     fun ask(documentId: String, searchPhrase: String, question: String,
-        onAccepted: (String) -> Unit = {}, approve: (Evidence) -> Boolean): Answer? {
+        onAccepted: (String) -> Unit = {}, approve: (Evidence) -> Boolean): Answer? =
+        askWithScope(documentId, searchPhrase, question, 1, onAccepted) { approve(it.single()) }
+
+    fun askAcross(searchPhrase: String, question: String,
+        onAccepted: (String) -> Unit = {}, approve: (List<Evidence>) -> Boolean): Answer? =
+        askWithScope(null, searchPhrase, question, 3, onAccepted, approve)
+
+    private fun askWithScope(documentId: String?, searchPhrase: String, question: String, maxSnippets: Int,
+        onAccepted: (String) -> Unit, approve: (List<Evidence>) -> Boolean): Answer? {
         require(question.isNotBlank() && question.length <= 600) { "INVALID_QUESTION" }
-        val evidence = library.search(searchPhrase, documentId).firstNotNullOfOrNull { hit ->
+        val evidence = library.search(searchPhrase, documentId, 100).asSequence().mapNotNull { hit ->
             val source = hit.block.text
-            if (source.length <= 16) return@firstNotNullOfOrNull null
+            if (source.length <= 16) return@mapNotNull null
             val center = source.indexOf(searchPhrase.trim(), ignoreCase = true).coerceAtLeast(0)
             var start = (center - 40).coerceAtLeast(0)
-            val size = minOf(240, source.length - 1)
+            val size = minOf(240, 600 / maxSnippets, source.length - 1)
             start = minOf(start, source.length - size)
             if (source[start].isLowSurrogate()) start--
             var end = start + size
             if (end < source.length && source[end].isLowSurrogate()) end--
             val snippet = source.substring(start, end)
             if (snippet.isBlank() || "://" in snippet || Regex("[A-Za-z]:[\\\\/]").containsMatchIn(snippet)) null
-            else Evidence(documentId, hit.version, hit.block.ordinal, start, snippet)
-        } ?: return null
-        if (!approve(evidence)) return null
-        check(verify(evidence) == CitationStatus.VERIFIED) { "EVIDENCE_CHANGED_BEFORE_SEND" }
+            else Evidence(hit.documentId, hit.version, hit.block.ordinal, start, snippet)
+        }.distinctBy { it.version }.take(maxSnippets).toList()
+        if (evidence.isEmpty() || !approve(evidence)) return null
+        check(evidence.all { verify(it) == CitationStatus.VERIFIED }) { "EVIDENCE_CHANGED_BEFORE_SEND" }
         val answer = gateway.answer(question, evidence, onAccepted)
         val output = answer.path("answer").textValue()
         val references = answer.path("citationRefs")
         check(answer.path("schemaVersion").textValue() == "1" && output != null && output.length in 1..4_000 &&
             references.isArray && references.size() <= 10) { "INVALID_ANSWER_SCHEMA" }
+        val byId = evidence.associateBy { it.evidenceId }
         val citations = references.map { node ->
-            if (node.textValue() == evidence.evidenceId) Citation(evidence.evidenceId, verify(evidence), evidence)
+            val cited = byId[node.textValue()]
+            if (cited != null) Citation(cited.evidenceId, verify(cited), cited)
             else Citation("unrecognized", CitationStatus.INVALID, null)
         }.distinct()
         return Answer(output, citations)
@@ -89,15 +99,19 @@ internal class Gateway(server: URI, private val token: String, loopbackOnly: Boo
             .apply { if (loopbackOnly) proxy(HttpClient.Builder.NO_PROXY) }.build()
     }
 
-    fun answer(question: String, evidence: Evidence, onAccepted: (String) -> Unit = {}): JsonNode {
+    fun answer(question: String, evidence: Evidence, onAccepted: (String) -> Unit = {}): JsonNode =
+        answer(question, listOf(evidence), onAccepted)
+
+    fun answer(question: String, evidence: List<Evidence>, onAccepted: (String) -> Unit = {}): JsonNode {
+        require(evidence.size in 1..3 && evidence.sumOf { it.text.length } <= 600) { "EVIDENCE_LIMIT" }
         val key = UUID.randomUUID().toString()
-        val versions = listOf(evidence.version)
+        val versions = evidence.map { it.version }.distinct()
         val body = mapOf(
             "query" to question, "taskType" to "question_answering", "outputSchemaVersion" to "1", "clientRequestId" to key,
             "evidencePackage" to mapOf(
                 "schemaVersion" to "1", "policyVersion" to "demo-v1", "documentVersionRefs" to versions,
-                "snippets" to listOf(mapOf("evidenceId" to evidence.evidenceId, "documentVersionRef" to evidence.version,
-                    "text" to evidence.text, "locatorRef" to evidence.locator)),
+                "snippets" to evidence.map { mapOf("evidenceId" to it.evidenceId, "documentVersionRef" to it.version,
+                    "text" to it.text, "locatorRef" to it.locator) },
                 "consentProof" to mapOf("granted" to true, "revoked" to false, "purpose" to "ai_query", "provider" to "demo",
                     "policyVersion" to "demo-v1", "documentVersionRefs" to versions, "expiresAt" to Instant.now().plusSeconds(120).toString())
             )

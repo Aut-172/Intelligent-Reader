@@ -1,6 +1,7 @@
 package reader.windows
 
 import reader.windows.ai.DemoRag
+import reader.windows.ai.Evidence
 import reader.windows.ai.Gateway
 import reader.windows.local.LocalLibrary
 import reader.windows.sync.runSync
@@ -25,6 +26,7 @@ fun main(args: Array<String>) {
             |position <document-id> [<version> <block>]
             |export <document-id> <new-file>  export notes as Markdown
             |ask <document-id> <search-phrase> <question>  preview and confirm demo AI evidence
+            |ask across <search-phrase> <question>        preview excerpts from up to three local files
             |ask cancel <query-id>          cancel a submitted demo query
             |gui                          open the Windows desktop reader
             |sync pull|status            inspect remote progress without changing local reading positions
@@ -103,22 +105,29 @@ private fun runCommand(args: Array<String>) {
         }
         "ask" -> {
             length(4)
-            val answer = DemoRag(library, demoGateway()).ask(arg(1), arg(2), arg(3), onAccepted = { id ->
+            val rag = DemoRag(library, demoGateway())
+            val accepted: (String) -> Unit = { id ->
                 println("Demo query ID: $id (use ask cancel $id in another terminal)")
                 System.out.flush()
-            }) { evidence ->
-                println("Demo gateway will receive the question and this one excerpt from version ${evidence.version.take(12)}:")
-                println(evidence.text)
+            }
+            fun approve(excerpts: List<Evidence>): Boolean {
+                val titles = library.documents().associate { it.id to it.title }
+                println("Demo gateway will receive the question and ${excerpts.size} excerpt(s); source titles stay local:")
+                excerpts.forEach { evidence ->
+                    println("${titles[evidence.documentId] ?: "Local source"}:\n${evidence.text}")
+                }
                 print("Type YES to send once: ")
                 System.out.flush()
-                readlnOrNull() == "YES"
+                return readlnOrNull() == "YES"
             }
+            val answer = if (arg(1) == "across") rag.askAcross(arg(2), arg(3), accepted, ::approve)
+                else rag.ask(arg(1), arg(2), arg(3), accepted) { approve(listOf(it)) }
             if (answer == null) println("LOCAL_ONLY: no eligible evidence or consent not granted") else {
                 println(answer.text)
                 answer.citations.forEach { citation ->
                     val evidence = citation.evidence
                     println(if (evidence == null) "Citation: ${citation.status}"
-                        else "Citation: ${citation.status}; block ${evidence.ordinal}; version ${evidence.version.take(12)}")
+                        else "Citation: ${citation.status}; version ${evidence.version.take(12)}")
                 }
             }
         }

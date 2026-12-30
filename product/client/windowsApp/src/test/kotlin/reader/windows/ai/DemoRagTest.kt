@@ -42,7 +42,7 @@ class DemoRagTest {
         assertTrue(library.processNext())
         val endpoint = "/api/v1/ai/queries"
         val queryId = "dfae49ea-790b-4afc-bc0c-30ce3b049af2"
-        var excerptId = ""
+        var excerptIds = emptyList<String>()
         var requestBody = ""
         var replaceBeforeResult = false
         val stub = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -55,7 +55,7 @@ class DemoRagTest {
             when (exchange.requestURI.path) {
                 endpoint -> {
                     requestBody = exchange.requestBody.readBytes().decodeToString()
-                    excerptId = mapper.readTree(requestBody).at("/evidencePackage/snippets/0/evidenceId").asText()
+                    excerptIds = mapper.readTree(requestBody).at("/evidencePackage/snippets").map { it.path("evidenceId").asText() }
                     exchange.respond(202, """{"queryId":"$queryId","resultUrl":"http://example.invalid/"}""")
                 }
                 "$endpoint/$queryId/events" -> exchange.respond(503, "")
@@ -65,7 +65,7 @@ class DemoRagTest {
                         library.import(source, document.id)
                     }
                     exchange.respond(200, """{"queryId":"$queryId","status":"completed",
-                        "answerSchema":{"schemaVersion":"1","answer":"Demo","citationRefs":["$excerptId","fake"]}}""")
+                        "answerSchema":{"schemaVersion":"1","answer":"Demo","citationRefs":${mapper.writeValueAsString(excerptIds + "fake")}}}""")
                 }
                 else -> exchange.respond(404, "")
             }
@@ -88,6 +88,22 @@ class DemoRagTest {
             assertEquals(3, calls.get())
             assertEquals(listOf(CitationStatus.VERIFIED, CitationStatus.INVALID), answer.citations.map { it.status })
             assertTrue("private-name.txt" !in requestBody && document.id !in requestBody && "workflow." !in requestBody)
+            val otherSource = folder.root.toPath().resolve("second-secret.txt").apply {
+                writeText("Different evidence that should be cited independently in an across-files answer.")
+            }
+            val other = library.import(otherSource)
+            while (library.processNext()) Unit
+            assertNull(rag.askAcross("evidence", "Compare sources?") { excerpts ->
+                assertEquals(setOf(document.id, other.id), excerpts.map { it.documentId }.toSet())
+                false
+            })
+            assertEquals(3, calls.get())
+            val across = rag.askAcross("evidence", "Compare sources?") { true }!!
+            assertEquals(listOf(CitationStatus.VERIFIED, CitationStatus.VERIFIED, CitationStatus.INVALID),
+                across.citations.map { it.status })
+            assertEquals(setOf(document.id, other.id), across.citations.mapNotNull { it.evidence?.documentId }.toSet())
+            assertTrue(listOf(source.fileName.toString(), otherSource.fileName.toString(), document.id, other.id)
+                .none { it in requestBody })
             replaceBeforeResult = true
             val stale = rag.ask(document.id, "evidence", "What is this?") { true }!!
             assertEquals(CitationStatus.STALE, stale.citations.first().status)
