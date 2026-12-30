@@ -209,7 +209,7 @@ GitHub Actions 的 [Product CI](../.github/workflows/ci.yml) 在 `main` 的推�
 
 [Loopback Sync / manual](../.github/workflows/loopback-sync.yml) 可手动运行 Windows 双客户端真实 HTTP 联调，使用进程内测试引导的隔离 PostgreSQL 与合成进度，不需要外部账号，也不进入普通推送的 CI（PV-CI06）。
 
-`main` 的推送或手动构建通过对应任务后，在该次运行的 Artifacts 区可下载 `reader-windows-development` 和 `reader-android-debug`，保留 7 天（PV-CI04）。Windows 解压后用 JDK 21 运行 `bin/windowsApp.bat gui`；Android 为 CI 调试签名，可能不能覆盖由本机或其他批次签名的 APK。为保留本机数据，不要为了安装 CI 版本而卸载已有应用。
+`main` 的推送或手动构建通过对应任务后，在该次运行的 Artifacts 区可下载 `reader-windows-portable`、`reader-windows-development` 和 `reader-android-debug`，保留 7 天（PV-CI04）。便携版需完整解压，双击 `IntelligentReader.exe` 使用原本机书架，或双击 `IntelligentReaderDemo.exe` 使用临时书架；不需要另装 Java。只有开发版需要用 JDK 21 运行 `bin/windowsApp.bat gui`。Android 为 CI 调试签名，可能不能覆盖由本机或其他批次签名的 APK。为保留本机数据，不要为了安装 CI 版本而卸载已有应用。
 
 ## 一期后续验收门槛
 
