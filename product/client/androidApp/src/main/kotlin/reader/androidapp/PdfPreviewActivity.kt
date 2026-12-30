@@ -4,10 +4,13 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -20,7 +23,11 @@ import java.util.concurrent.Executors
 class PdfPreviewActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var message: TextView
-    private lateinit var image: ImageView
+    private lateinit var image: PdfLocationImageView
+    private lateinit var scroll: ScrollView
+    private lateinit var locationInput: EditText
+    private lateinit var locationButton: Button
+    private lateinit var locationStatus: TextView
     private lateinit var previous: Button
     private lateinit var next: Button
     private lateinit var pageInput: EditText
@@ -39,6 +46,14 @@ class PdfPreviewActivity : Activity() {
     private var requestedPage: Int? = null
     private var generation = 0
     private var importing = false
+    private var pageWidth = 0
+    private var pageHeight = 0
+    private var locationGeneration = 0
+    private var locating = false
+    private var locationQuery = ""
+    private var locationMatches: List<List<RectF>> = emptyList()
+    private var locationIndex = 0
+    private var locationTruncated = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,9 +114,32 @@ class PdfPreviewActivity : Activity() {
         content.addView(textButton)
         textStatus = TextView(this)
         content.addView(textStatus)
-        image = ImageView(this).apply { adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER }
+        val locationRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        locationInput = EditText(this).apply {
+            hint = "定位本页文字（不 OCR）"
+            setSingleLine(true)
+            filters = arrayOf(android.text.InputFilter.LengthFilter(PdfPagePreview.MAX_LOCATION_QUERY))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) { clearLocation(); updateNavigation() }
+                override fun afterTextChanged(text: Editable?) = Unit
+            })
+        }
+        locationRow.addView(locationInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        locationButton = Button(this).apply {
+            text = "本页定位"
+            setOnClickListener { locateCurrentPage() }
+        }
+        locationRow.addView(locationButton)
+        content.addView(locationRow)
+        locationStatus = TextView(this).apply {
+            if (Build.VERSION.SDK_INT < 35) text = "本机页内定位需要 Android 15（API 35）；图片预览仍可使用"
+        }
+        content.addView(locationStatus)
+        image = PdfLocationImageView(this).apply { adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER }
         content.addView(image, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        setContentView(ScrollView(this).apply { addView(content) })
+        scroll = ScrollView(this).apply { addView(content) }
+        setContentView(scroll)
         updateNavigation()
         refreshSaved()
         savedId = savedInstanceState?.getString("pdf_saved_id")
@@ -256,6 +294,78 @@ class PdfPreviewActivity : Activity() {
         }
     }
 
+    private fun locateCurrentPage() {
+        if (Build.VERSION.SDK_INT < 35 || importing || requestedPage != null || bitmap == null || locating) return
+        val query = locationInput.text.toString().trim()
+        try {
+            validatePdfLocationQuery(query)
+        } catch (failure: PdfPreviewFailure) {
+            locationStatus.text = failure.message
+            return
+        }
+        if (query == locationQuery && locationMatches.isNotEmpty()) {
+            locationIndex = (locationIndex + 1) % locationMatches.size
+            showLocation()
+            return
+        }
+        clearLocation()
+        val uri = selected ?: return
+        val index = page
+        val request = generation
+        val locationRequest = ++locationGeneration
+        val width = pageWidth
+        val height = pageHeight
+        locating = true
+        locationButton.isEnabled = false
+        locationStatus.text = "正在定位第 ${index + 1} 页…"
+        worker.execute {
+            val result = try {
+                Result.success(PdfPagePreview(this).locate(uri, index, query, width, height))
+            } catch (failure: Exception) {
+                Result.failure(failure)
+            } catch (_: OutOfMemoryError) {
+                Result.failure(PdfPreviewFailure("内存不足；本页定位不可用"))
+            }
+            runOnUiThread {
+                if (isDestroyed || request != generation || locationRequest != locationGeneration || index != page || selected != uri || bitmap == null) return@runOnUiThread
+                locating = false
+                val found = result.getOrNull()
+                if (found == null) {
+                    locationStatus.text = (result.exceptionOrNull() as? PdfPreviewFailure)?.message ?: "本页定位不可用；预览仍可使用"
+                } else {
+                    locationQuery = query
+                    locationMatches = found.matches
+                    locationTruncated = found.truncated
+                    locationIndex = 0
+                    if (found.matches.isEmpty()) locationStatus.text = "本页无匹配的原生文字（不 OCR）" else showLocation()
+                }
+                updateNavigation()
+            }
+        }
+    }
+
+    private fun showLocation() {
+        val bounds = locationMatches[locationIndex]
+        image.showLocation(bounds)
+        locationStatus.text = "本页匹配 ${locationIndex + 1} / ${locationMatches.size}${if (locationTruncated) "（结果已截断）" else ""}；再次点击定位跳到下一处"
+        image.post {
+            if (bitmap != null && locationMatches.getOrNull(locationIndex) === bounds) {
+                scroll.smoothScrollTo(0, (image.top + image.locationTop(bounds.first()) - scroll.height / 2).toInt().coerceAtLeast(0))
+            }
+        }
+    }
+
+    private fun clearLocation() {
+        locationGeneration++
+        locating = false
+        locationQuery = ""
+        locationMatches = emptyList()
+        locationIndex = 0
+        locationTruncated = false
+        image.clearLocation()
+        locationStatus.text = if (Build.VERSION.SDK_INT < 35) "本机页内定位需要 Android 15（API 35）；图片预览仍可使用" else ""
+    }
+
     private fun show(index: Int, fallbackToFirst: Boolean = false) {
         if (importing) return
         val uri = selected ?: return
@@ -268,6 +378,8 @@ class PdfPreviewActivity : Activity() {
         next.isEnabled = false
         pageInput.isEnabled = false
         goToPage.isEnabled = false
+        locationButton.isEnabled = false
+        locationInput.isEnabled = false
         message.text = "正在本机渲染第 ${index + 1} 页…"
         worker.execute {
             val result = try {
@@ -298,6 +410,9 @@ class PdfPreviewActivity : Activity() {
                 } else {
                     clearImage()
                     bitmap = rendered.bitmap
+                    pageWidth = rendered.pageWidth
+                    pageHeight = rendered.pageHeight
+                    image.setPageSize(pageWidth, pageHeight, rendered.bitmap.width, rendered.bitmap.height)
                     image.setImageBitmap(rendered.bitmap)
                     page = rendered.index
                     pageCount = rendered.pageCount
@@ -319,14 +434,19 @@ class PdfPreviewActivity : Activity() {
         pageInput.hint = if (pageCount > 0) "页码（1–$pageCount）" else "页码"
         importButton.isEnabled = !importing && selected != null && savedId == null && pageCount > 0
         textButton.isEnabled = !importing && requestedPage == null && bitmap != null
+        locationButton.isEnabled = Build.VERSION.SDK_INT >= 35 && !importing && !locating && requestedPage == null && bitmap != null
+        locationInput.isEnabled = Build.VERSION.SDK_INT >= 35 && !importing && requestedPage == null && bitmap != null
     }
 
     private fun isNavigationAvailable(): Boolean = !importing && selected != null && pageCount > 0 && requestedPage == null
 
     private fun clearImage() {
+        clearLocation()
         image.setImageDrawable(null)
         bitmap?.recycle()
         bitmap = null
+        pageWidth = 0
+        pageHeight = 0
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

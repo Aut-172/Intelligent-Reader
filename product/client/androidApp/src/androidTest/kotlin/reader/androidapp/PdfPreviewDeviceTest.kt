@@ -2,6 +2,7 @@ package reader.androidapp
 
 import android.content.Intent
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.os.Bundle
@@ -18,6 +19,134 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PdfPreviewDeviceTest {
+    @Test fun nativeLocationIsBoundedToRequestedPageAndMatchesPreviewGeometry() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("pdf-location-", ".pdf", context.cacheDir)
+        val document = PdfDocument()
+        try {
+            repeat(2) { index ->
+                val page = document.startPage(PdfDocument.PageInfo.Builder(320, 480, index + 1).create())
+                if (index == 0) page.canvas.drawText("Needle here", 20f, 50f, Paint().apply { textSize = 22f })
+                document.finishPage(page)
+            }
+            file.outputStream().use { document.writeTo(it) }
+        } finally {
+            document.close()
+        }
+        try {
+            val preview = PdfPagePreview(context)
+            val uri = Uri.fromFile(file)
+            val rendered = preview.render(uri, 0)
+            try {
+                assertEquals(320, rendered.pageWidth)
+                assertEquals(480, rendered.pageHeight)
+                if (Build.VERSION.SDK_INT >= 35) {
+                    val found = preview.locate(uri, 0, "Needle", rendered.pageWidth, rendered.pageHeight)
+                    assertTrue(found.matches.isNotEmpty())
+                    assertTrue(found.matches.first().any { it.left >= 0 && it.right <= 320 && it.top < 50 && it.bottom > 30 })
+                    assertTrue(preview.locate(uri, 1, "Needle", 320, 480).matches.isEmpty())
+                    assertTrue(runCatching { preview.locate(uri, 0, "Needle", 321, 480) }.isFailure)
+                    assertTrue(runCatching { preview.locate(uri, 2, "Needle", 320, 480) }.isFailure)
+                } else {
+                    assertTrue(runCatching { preview.locate(uri, 0, "Needle", 320, 480) }.exceptionOrNull() is PdfPreviewFailure)
+                }
+            } finally {
+                rendered.bitmap.recycle()
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun locationBoundsClipAndStopAtLimits() {
+        val result = boundedPdfPageMatches(sequenceOf(
+            listOf(RectF(-10f, 20f, 40f, 60f), RectF(Float.NaN, 0f, 1f, 1f)),
+            listOf(RectF(500f, 0f, 600f, 10f))
+        ), 320, 480)
+        assertEquals(1, result.matches.size)
+        assertEquals(RectF(0f, 20f, 40f, 60f), result.matches.first().first())
+        val many = boundedPdfPageMatches(generateSequence { listOf(RectF(1f, 2f, 3f, 4f)) }, 320, 480)
+        assertEquals(PdfPagePreview.MAX_LOCATION_MATCHES, many.matches.size)
+        assertTrue(many.truncated)
+    }
+
+    @Test fun locationImageUsesBitmapScaleAndFitCenterMatrix() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val bitmap = android.graphics.Bitmap.createBitmap(160, 240, android.graphics.Bitmap.Config.ARGB_8888)
+            val view = PdfLocationImageView(instrumentation.targetContext).apply {
+                adjustViewBounds = true
+                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                setImageBitmap(bitmap)
+                setPageSize(320, 480, 160, 240)
+                measure(android.view.View.MeasureSpec.makeMeasureSpec(480, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(720, android.view.View.MeasureSpec.EXACTLY))
+                layout(0, 0, 480, 720)
+            }
+            assertEquals(75f, view.locationTop(RectF(20f, 50f, 80f, 65f)), 0.1f)
+            view.showLocation(listOf(RectF(20f, 50f, 80f, 65f)))
+            val output = android.graphics.Bitmap.createBitmap(480, 720, android.graphics.Bitmap.Config.ARGB_8888)
+            view.draw(android.graphics.Canvas(output))
+            assertTrue(android.graphics.Color.alpha(output.getPixel(45, 85)) > 0)
+            assertEquals(0, android.graphics.Color.alpha(output.getPixel(45, 120)))
+            output.recycle()
+            view.setImageDrawable(null)
+            bitmap.recycle()
+        }
+    }
+
+    @Test fun locationButtonClearsOnPageChangeOrFallsBackOnApi34() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val file = File.createTempFile("pdf-location-ui-", ".pdf", context.cacheDir)
+        val document = PdfDocument()
+        try {
+            repeat(2) { index ->
+                val page = document.startPage(PdfDocument.PageInfo.Builder(320, 480, index + 1).create())
+                if (index == 0) page.canvas.drawText("Needle here", 20f, 50f, Paint().apply { textSize = 22f })
+                document.finishPage(page)
+            }
+            file.outputStream().use { document.writeTo(it) }
+        } finally {
+            document.close()
+        }
+        var activity: PdfPreviewActivity? = null
+        try {
+            activity = instrumentation.startActivitySync(Intent(context, PdfPreviewActivity::class.java)
+                .setData(Uri.fromFile(file)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as PdfPreviewActivity
+            val button = PdfPreviewActivity::class.java.getDeclaredField("locationButton").apply { isAccessible = true }.get(activity) as Button
+            val input = PdfPreviewActivity::class.java.getDeclaredField("locationInput").apply { isAccessible = true }.get(activity) as EditText
+            val status = PdfPreviewActivity::class.java.getDeclaredField("locationStatus").apply { isAccessible = true }.get(activity) as TextView
+            val next = PdfPreviewActivity::class.java.getDeclaredField("next").apply { isAccessible = true }.get(activity) as Button
+            val deadline = System.currentTimeMillis() + 5_000
+            while (!next.isEnabled && System.currentTimeMillis() < deadline) {
+                instrumentation.waitForIdleSync()
+                Thread.sleep(20)
+            }
+            assertTrue("page did not render", next.isEnabled)
+            if (Build.VERSION.SDK_INT < 35) {
+                assertTrue(!button.isEnabled)
+                assertTrue(status.text.contains("API 35"))
+            } else {
+                instrumentation.runOnMainSync { input.setText("Needle"); button.performClick() }
+                val locationDeadline = System.currentTimeMillis() + 15_000
+                while (!status.text.contains("本页匹配") && System.currentTimeMillis() < locationDeadline) {
+                    instrumentation.waitForIdleSync()
+                    Thread.sleep(20)
+                }
+                assertTrue("location did not complete: ${status.text}", status.text.contains("本页匹配"))
+                instrumentation.runOnMainSync {
+                    next.performClick()
+                    assertEquals("", status.text.toString())
+                    assertTrue(!button.isEnabled)
+                }
+            }
+        } finally {
+            activity?.let { current -> instrumentation.runOnMainSync { current.finish() } }
+            file.delete()
+        }
+    }
+
     @Test fun nativeTextIsExplicitSinglePageAndUnavailableBeforeApi35() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val file = File.createTempFile("pdf-text-", ".pdf", context.cacheDir)

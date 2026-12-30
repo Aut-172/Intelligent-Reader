@@ -1,6 +1,7 @@
 package reader.androidapp
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PdfReadingPageTest {
@@ -25,5 +26,13 @@ class PdfReadingPageTest {
         assertEquals(null, pdfPageIndex("abc", 2))
         assertEquals(null, pdfPageIndex("2147483648", 2))
         assertEquals(null, pdfPageIndex("1", 0))
+    }
+
+    @Test fun locationQueryIsBounded() {
+        validatePdfLocationQuery("word")
+        validatePdfLocationQuery("a".repeat(PdfPagePreview.MAX_LOCATION_QUERY))
+        listOf("", "   ", "a".repeat(PdfPagePreview.MAX_LOCATION_QUERY + 1)).forEach {
+            assertTrue(runCatching { validatePdfLocationQuery(it) }.isFailure)
+        }
     }
 }
