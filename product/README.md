@@ -59,6 +59,8 @@ java -jar product/server/target/reader-server-0.1.0-SNAPSHOT.jar
 
 隔离 PostgreSQL 与 HTTP 合同测试验证：设备撤权成功后，新收到的拉取、推送（包括重放已确认请求）和令牌刷新被拒绝；同账号其他设备仍能读取已提交进度（PV-S18）。不等同于飞行中请求取消或客户端撤权交互已验收。
 
+同步推送在账号写事务内再核验设备会话，先验权，再读取幂等确认或写入同步数据。撤权先提交时，推送返回 `401 AUTH_REQUIRED`；已先取得锁并完成的推送不会被追溯撤销（PV-S19）。
+
 - REST 请求均携带 `X-Contract-Version: 1`；除登录/刷新外需 `Authorization: Bearer …`。同步 push、设备撤销和 AI 创建/取消需要 `Idempotency-Key`。
 - `/api/v1/` 的令牌、同步、问答（含 SSE）和认证失败响应均设置 `Cache-Control: no-store`；非 API 路径不受影响（PV-S17）。
 - 登录：`POST /api/v1/session/login`，JSON 字段 `loginName`、`password`、`deviceId`（UUID）、`clientVersion`；不要把真实口令或令牌放到 Git 或终端历史。`GET /api/v1/session/current` 返回当前授权的会话与设备 ID。服务端同步载荷只允许结构化进度、受限短笔记和删除，详见 `server/src/main/java/reader/server/identitysync/package-info.java`；Windows 客户端当前仅同步进度。
@@ -92,6 +94,8 @@ Windows 收到 `503 SYNC_UNAVAILABLE` 时，不把操作标成冲突，不改游
 
 排查待发或受阻操作时，用 `sync inspect <operation-id>` 对照已排队的百分比、基础修订和本机最后观察到的远端状态，并确认排队版本是否仍为当前版本（PV-W29）。它不向网关发请求，不自动刷新、重试或合并；远端状态可能不是最新。
 
+仅对 `BLOCKED / REVISION_CONFLICT`，若已经拉取同一版本中更新、未删除的远端进度，可用 `sync resolve <operation-id>` 查看本机与最后观察到的远端百分比。输入 `YES` 后原子丢弃旧待发项并按该修订排入一个新操作；条件变化时拒绝，不发请求、不改本机阅读位置。要发送新操作仍须另行确认 `sync push`；不自动合并冲突（PV-W33）。
+
 普通 `sync pull` 每次拉取一页；SQLite V3 分开保存服务端最新修订与本机已消费修订。页内、跨页缺号或重复、有变更但游标未变、尚未追平却返回空页都会拒绝整页。SQLite V2 升级后首次拉取从零重新校验，旧快照和队列保留，旧事件不会覆盖已观察到的新修订（PV-W20）。
 
 ## Android 验证
@@ -109,6 +113,8 @@ Android 单元测试与 debug APK 编译已在本机验证，产物位于 `clien
 从 PDF 列表重开私有副本时，恢复上次成功显示的页；无法恢复时尝试首页。页码只保存在本机，随副本移除，选择器临时预览不记录持久页码（PV-A24）。
 
 新导入的 PDF 私有副本在列表显示系统文件选择器提供的有效名称；旧副本或名称不可用时仍按短 ID 区分。显示名称仅保存在本机，不保存来源路径或 URI（PV-A29）。
+
+同名 PDF 私有副本会在列表加上短 ID，打开和移除仍按副本 ID 执行；不改文件名、原始显示名称或存储格式（PV-A30）。
 
 PDF 成功显示后，可输入 `1` 到总页数之间的页码并点「跳转到页」。越界输入不改变当前页；渲染期间禁用跳转，私有副本仅在成功显示目标页后更新续读位置（PV-A26）。
 
