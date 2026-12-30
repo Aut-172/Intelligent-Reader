@@ -461,13 +461,11 @@ class MainActivity : Activity() {
     private fun select(block: TextBlock, hit: SearchHit? = null) {
         selectedOrdinal = block.ordinal
         val prefix = "段落 ${block.ordinal}${block.heading?.let { " · $it" } ?: ""}\n"
-        val content = prefix +
-            block.text.take(DISPLAY_LIMIT) +
-            if (block.text.length > DISPLAY_LIMIT) "\n…内容过长，显示前 $DISPLAY_LIMIT 字；搜索仍覆盖全文" else ""
-        selection.text = SpannableString(content).apply {
-            if (hit != null && hit.offset >= 0 && hit.offset + hit.length <= minOf(block.text.length, DISPLAY_LIMIT)) {
-                setSpan(BackgroundColorSpan(Color.YELLOW), prefix.length + hit.offset,
-                    prefix.length + hit.offset + hit.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        val preview = textSelectionPreview(block.text, hit, DISPLAY_LIMIT)
+        selection.text = SpannableString(prefix + preview.body).apply {
+            if (preview.highlightStart != null && preview.highlightEnd != null) {
+                setSpan(BackgroundColorSpan(Color.YELLOW), prefix.length + preview.highlightStart,
+                    prefix.length + preview.highlightEnd, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
         noteList.removeAllViews()
