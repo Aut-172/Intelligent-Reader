@@ -1,0 +1,33 @@
+name: Loopback Sync / manual
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  loopback-sync:
+    name: Windows / real HTTP dual-client sync
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: product/server/pom.xml
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '9.5.1'
+      - name: Validate isolated loopback sync
+        shell: pwsh
+        run: ./product/scripts/test-loopback-sync.ps1 -GradleOptions @('--no-daemon', '--console=plain')
