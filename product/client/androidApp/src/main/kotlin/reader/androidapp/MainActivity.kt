@@ -1,6 +1,7 @@
 package reader.androidapp
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
@@ -506,8 +507,55 @@ class MainActivity : Activity() {
                     noteGeneration++
                     renderSelectedNotes(note)
                 })
+                val delete = button("删除笔记") { }
+                delete.setOnClickListener { confirmDeleteNote(note, delete) }
+                noteList.addView(delete)
             }
         }
+    }
+
+    private fun confirmDeleteNote(note: EditableNote, delete: Button) {
+        val document = current ?: return
+        if (selectedOrdinal != note.ordinal) return
+        val generation = noteGeneration
+        AlertDialog.Builder(this)
+            .setTitle("删除本地笔记？")
+            .setMessage("段落 ${note.ordinal} · ${note.body.replace(Regex("\\s+"), " ").take(80)}\n\n" +
+                "确认删除这条本地笔记？删除后无法撤销；已有导出快照不受影响。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除笔记") { _, _ ->
+                if (current != document || selectedOrdinal != note.ordinal || generation != noteGeneration) {
+                    status.text = "文档或段落已变化，请重新选择笔记"
+                    return@setPositiveButton
+                }
+                delete.isEnabled = false
+                status.text = "正在删除笔记…"
+                perform({
+                    if (library.deleteNote(document, note)) {
+                        Triple(true, library.notes(document), library.editableNotes(document, note.ordinal))
+                    } else Triple(false, emptyList(), emptyList())
+                }, onFailure = {
+                    if (current == document && selectedOrdinal == note.ordinal && generation == noteGeneration) {
+                        delete.isEnabled = true
+                    }
+                }) { result ->
+                    if (current != document) return@perform
+                    if (result.first) {
+                        notes = result.second
+                        invalidateNoteIndex()
+                    }
+                    if (selectedOrdinal != note.ordinal || generation != noteGeneration) return@perform
+                    if (result.first) {
+                        selectedNotes = result.third
+                        renderSelectedNotes()
+                        status.text = "笔记已从本机删除"
+                    } else {
+                        delete.isEnabled = true
+                        status.text = "笔记已被修改或删除；未删除。请重新查看笔记"
+                    }
+                }
+            }
+            .show()
     }
 
     private fun saveEditedNote(note: EditableNote, input: EditText, save: Button) {

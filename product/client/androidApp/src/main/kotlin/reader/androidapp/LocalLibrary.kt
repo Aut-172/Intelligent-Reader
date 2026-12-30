@@ -456,6 +456,12 @@ class LocalLibrary internal constructor(
             arrayOf(note.id, document.id, note.ordinal.toString(), note.body)) == 1
     }
 
+    internal fun deleteNote(document: LocalDocument, note: EditableNote): Boolean =
+        writableDatabase.delete("notes",
+            "id = ? AND document_id = ? AND ordinal = ? AND body = ? " +
+                "AND EXISTS (SELECT 1 FROM documents WHERE id = ? AND fingerprint = ?)",
+            arrayOf(note.id, document.id, note.ordinal.toString(), note.body, document.id, document.fingerprint)) == 1
+
     companion object {
         private val snapshotLock = Any()
         private val SNAPSHOT_NAME = Regex("[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\\.(txt|tmp)")
