@@ -108,12 +108,69 @@ class RealHttpTwoClientProgressSyncTest {
                 assertFailsWith<IllegalArgumentException> { second.queue(secondDocument.id, 3) }.message)
             assertEquals(0, firstLibrary.position(firstDocument.id)?.ordinal)
             assertEquals(1, secondLibrary.position(secondDocument.id)?.ordinal)
+
+            val retainedDocument = secondLibrary.import(root.resolve("retained.txt").apply { writeText("Retained progress") })
+            assertTrue(secondLibrary.processNext())
+            secondLibrary.savePosition(retainedDocument.id, retainedDocument.version, 0)
+            val retained = second.queue(retainedDocument.id, 0)
+            assertEquals("ACKED", second.push(retained.id).status)
+            val retainedProgress = RemoteProgress(progressEntity(retainedDocument.version), 4,
+                retainedDocument.version, 100, false)
+            assertEquals(4L, first.pull().checkpoint.revision)
+            assertEquals(4L, second.pull().checkpoint.revision)
+            assertTrue(retainedProgress in first.observed())
+            assertTrue(retainedProgress in second.observed())
+
+            val pendingDocument = firstLibrary.import(root.resolve("pending.txt").apply { writeText("Pending progress") })
+            assertTrue(firstLibrary.processNext())
+            firstLibrary.savePosition(pendingDocument.id, pendingDocument.version, 0)
+            val pending = first.queue(pendingDocument.id, 0)
+
+            val acknowledgedBody = Storage(firstDatabase).read { database ->
+                database.rows("SELECT body FROM progress_outbox WHERE id=?", requeued.id) { getString(1) }.single()
+            }
+            revokeDevice(origin, secondSession, firstSession.device, 4)
+            assertEquals("AUTH_REQUIRED", assertFailsWith<SyncRejected> { first.push(pending.id) }.code)
+            assertEquals("AUTH_REQUIRED", assertFailsWith<SyncRejected> { first.pull() }.code)
+            assertEquals("AUTH_REQUIRED", assertFailsWith<SyncRejected> {
+                firstRemote.pull(null)
+            }.code)
+            assertEquals("AUTH_REQUIRED", assertFailsWith<SyncRejected> {
+                firstRemote.push(requeued.id, acknowledgedBody)
+            }.code)
+            assertEquals("ACKED", first.outbox().single { it.id == requeued.id }.status)
+            assertEquals("QUEUED", first.outbox().single { it.id == pending.id }.status)
+            assertTrue(retainedProgress in first.observed())
+            assertEquals(4L, second.pull().checkpoint.revision)
+            val surviving = secondRemote.pull(null)
+            assertEquals(4L, surviving.checkpoint.revision)
+            assertTrue(retainedProgress in surviving.changes)
+            assertTrue(retainedProgress in second.observed())
+            assertEquals(0, firstLibrary.position(firstDocument.id)?.ordinal)
+            assertEquals(1, secondLibrary.position(secondDocument.id)?.ordinal)
+            assertEquals(0, secondLibrary.position(retainedDocument.id)?.ordinal)
             passed = true
         } finally {
             val result = Files.writeString(fixture.resolve("done.tmp"), if (passed) "passed" else "failed",
                 StandardOpenOption.CREATE_NEW)
             Files.move(result, fixture.resolve("done"), StandardCopyOption.ATOMIC_MOVE)
         }
+    }
+
+    private fun revokeDevice(origin: URI, actor: Device, target: UUID, revision: Long) {
+        val request = HttpRequest.newBuilder(origin.resolve("/api/v1/session/revoke-device"))
+            .timeout(Duration.ofSeconds(5))
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .header("X-Contract-Version", "1")
+            .header("Authorization", "Bearer ${actor.token}")
+            .header("Idempotency-Key", UUID.randomUUID().toString())
+            .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(mapOf("targetDeviceId" to target.toString()))))
+            .build()
+        val response = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build()
+            .send(request, HttpResponse.BodyHandlers.ofString())
+        assertEquals(200, response.statusCode(), response.body())
+        assertEquals(revision, mapper.readTree(response.body()).path("revocationRevision").asLong())
     }
 
     private fun deleteProgress(origin: URI, peer: Device, entity: String, epoch: Long) {
