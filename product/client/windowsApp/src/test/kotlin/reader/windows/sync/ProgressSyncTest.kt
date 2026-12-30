@@ -129,6 +129,126 @@ class ProgressSyncTest {
         assertEquals(1, remote.requests.size)
     }
 
+    @Test fun explicitlyResolvesOnlyToANewLocalOperationWithoutSendingOrChangingPosition() {
+        val library = LocalLibrary(database)
+        val document = library.import(root.resolve("doc.txt").apply { writeText("First\n\nSecond") })
+        assertTrue(library.processNext())
+        library.savePosition(document.id, document.version, 0)
+        val remote = Stub()
+        val sync = ProgressSync(database, "gateway/session", device, remote)
+        sync.pull()
+        val old = sync.queue(document.id, 0)
+        remote.conflict = true
+        assertEquals("BLOCKED", sync.push(old.id).status)
+        remote.batch = ProgressBatch(Checkpoint(1, 1, "page-1"),
+            listOf(RemoteProgress(progressEntity(document.version), 1, document.version, 100, false)))
+        sync.pull()
+        remote.validationFailure = IllegalStateException("no HTTP allowed")
+        remote.onPull = { error("no pull allowed") }
+
+        val preview = sync.resolution(old.id)
+        assertEquals(50, preview.localPercent)
+        assertEquals(100, preview.remotePercent)
+        val fresh = sync.resolve(old.id, preview)
+        assertEquals("QUEUED", fresh.status)
+        assertTrue(old.id != fresh.id)
+        assertEquals(listOf("DISCARDED", "QUEUED"), sync.outbox().map { it.status })
+        assertEquals(1, remote.requests.size)
+        assertEquals(0, library.position(document.id)?.ordinal)
+        val body = mapper.readTree(Storage(database).read { db ->
+            db.rows("SELECT body FROM progress_outbox WHERE id=?", fresh.id) { getString(1) }.single()
+        })
+        assertEquals(fresh.id, body.at("/operations/0/operationId").asText())
+        assertEquals(1, body.at("/operations/0/baseRevision").intValue())
+        assertEquals(1, body.path("baseRevision").intValue())
+        assertEquals(50, body.at("/operations/0/payload/progressPercent").intValue())
+        assertEquals("SYNC_NOT_REVISION_CONFLICT", assertFailsWith<IllegalArgumentException> {
+            sync.resolve(old.id, preview)
+        }.message)
+    }
+
+    @Test fun refusesResolutionWithoutNewerValidObservationOrOnSnapshotDrift() {
+        val library = LocalLibrary(database)
+        val document = library.import(root.resolve("doc.txt").apply { writeText("First\n\nSecond") })
+        assertTrue(library.processNext())
+        library.savePosition(document.id, document.version, 0)
+        val remote = Stub()
+        val sync = ProgressSync(database, "gateway/session", device, remote)
+        sync.pull()
+        val old = sync.queue(document.id, 0)
+        assertEquals("SYNC_NOT_REVISION_CONFLICT", assertFailsWith<IllegalArgumentException> {
+            sync.resolution(old.id)
+        }.message)
+        remote.conflict = true
+        sync.push(old.id)
+        assertEquals("SYNC_NEWER_PROGRESS_REQUIRED", assertFailsWith<IllegalArgumentException> {
+            sync.resolution(old.id)
+        }.message)
+        remote.batch = ProgressBatch(Checkpoint(1, 1, "page-1"),
+            listOf(RemoteProgress(progressEntity(document.version), 1, document.version, 80, false)))
+        sync.pull()
+        val preview = sync.resolution(old.id)
+        library.savePosition(document.id, document.version, 1)
+        assertEquals("SYNC_RESOLUTION_CHANGED", assertFailsWith<IllegalArgumentException> {
+            sync.resolve(old.id, preview)
+        }.message)
+        library.savePosition(document.id, document.version, 0)
+        Storage(database).write { db ->
+            db.execute("UPDATE remote_progress SET revision=2 WHERE scope=?", "gateway/session")
+        }
+        assertEquals("SYNC_RESOLUTION_CHANGED", assertFailsWith<IllegalArgumentException> {
+            sync.resolve(old.id, preview)
+        }.message)
+        Storage(database).write { db ->
+            db.execute("UPDATE remote_progress SET revision=1,deleted=1 WHERE scope=?", "gateway/session")
+        }
+        assertEquals("SYNC_REMOTE_PROGRESS_DELETED", assertFailsWith<IllegalArgumentException> {
+            sync.resolution(old.id)
+        }.message)
+        Storage(database).write { db ->
+            db.execute("UPDATE remote_progress SET deleted=0 WHERE scope=?", "gateway/session")
+            db.execute("UPDATE progress_checkpoint SET epoch=2 WHERE scope=?", "gateway/session")
+        }
+        assertEquals("SYNC_EPOCH_CHANGED", assertFailsWith<IllegalArgumentException> {
+            sync.resolution(old.id)
+        }.message)
+        assertEquals(listOf("BLOCKED"), sync.outbox().map { it.status })
+        assertEquals(1, remote.requests.size)
+    }
+
+    @Test fun refusesActiveSiblingAndRollsBackIfNewQueueInsertFails() {
+        val library = LocalLibrary(database)
+        val document = library.import(root.resolve("doc.txt").apply { writeText("First\n\nSecond") })
+        assertTrue(library.processNext())
+        library.savePosition(document.id, document.version, 0)
+        val remote = Stub()
+        val sync = ProgressSync(database, "gateway/session", device, remote)
+        sync.pull()
+        val old = sync.queue(document.id, 0)
+        remote.conflict = true
+        sync.push(old.id)
+        remote.batch = ProgressBatch(Checkpoint(1, 1, "page-1"),
+            listOf(RemoteProgress(progressEntity(document.version), 1, document.version, 80, false)))
+        sync.pull()
+        Storage(database).write { db ->
+            db.execute("""INSERT INTO progress_outbox(id,scope,document_id,version_hash,entity_id,status,body)
+                VALUES('sibling','gateway/session',?,?,?,'QUEUED','{}')""",
+                document.id, document.version, UUID.randomUUID().toString())
+        }
+        assertEquals("SYNC_OPERATION_ALREADY_ACTIVE", assertFailsWith<IllegalArgumentException> {
+            sync.resolution(old.id)
+        }.message)
+        Storage(database).write { db -> db.execute("DELETE FROM progress_outbox WHERE id='sibling'") }
+        val preview = sync.resolution(old.id)
+        Storage(database).write { db ->
+            db.execute("""CREATE TRIGGER fail_requeue BEFORE INSERT ON progress_outbox
+                BEGIN SELECT RAISE(ABORT, 'fail requeue'); END""")
+        }
+        assertFailsWith<java.sql.SQLException> { sync.resolve(old.id, preview) }
+        assertEquals(listOf("BLOCKED"), sync.outbox().map { it.status })
+        assertEquals(1, remote.requests.size)
+    }
+
     @Test fun checksServerSessionBeforeTransferAndKeepsPullCursorOnEpochChange() {
         assertFailsWith<IllegalArgumentException> {
             ProgressHttp(URI("https://example.invalid"), "t".repeat(43), UUID.randomUUID(), device)

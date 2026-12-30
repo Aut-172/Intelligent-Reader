@@ -20,6 +20,8 @@ internal data class OutboxItem(val id: String, val document: String, val version
 internal data class OutboxSummary(val id: String, val version: String, val status: String, val error: String?, val confirmed: Long?)
 internal data class ProgressInspection(val operation: OutboxSummary, val queuedPercent: Int, val baseRevision: Long,
                                        val currentLocalVersion: Boolean, val lastObserved: RemoteProgress?)
+internal data class ProgressResolution(val operation: OutboxSummary, val epoch: Long, val observedRevision: Long,
+                                       val version: String, val ordinal: Int, val localPercent: Int, val remotePercent: Int?)
 internal class SyncRejected(val code: String, val conflict: Boolean) : IllegalStateException(code)
 
 internal interface ProgressRemote {
@@ -34,13 +36,12 @@ internal class ProgressSync(database: Path, private val scope: String, private v
     private val mapper = ObjectMapper()
 
     fun queue(documentId: String, expectedEntityRevision: Long): OutboxSummary = storage.write { database ->
+        queue(database, documentId, expectedEntityRevision)
+    }
+
+    private fun queue(database: Connection, documentId: String, expectedEntityRevision: Long): OutboxSummary {
         val checkpoint = requireNotNull(pullState(database)) { "SYNC_PULL_FIRST" }.checkpoint
-        val reading = database.rows("""SELECT document.current_hash, reading_state.ordinal,
-            (SELECT count(*) FROM content_block WHERE version_hash=document.current_hash)
-            FROM document JOIN reading_state ON reading_state.document_id=document.id
-                AND reading_state.version_hash=document.current_hash WHERE document.id=?""", documentId) {
-            Triple(getString(1), getInt(2), getInt(3))
-        }.singleOrNull() ?: throw IllegalArgumentException("CURRENT_READING_POSITION_REQUIRED")
+        val reading = readingPosition(database, documentId)
         val (version, ordinal, total) = reading
         val entity = progressEntity(version)
         val observed = observedRevision(database, entity)
@@ -56,13 +57,60 @@ internal class ProgressSync(database: Path, private val scope: String, private v
                 "operationId" to id, "entityType" to "READING_PROGRESS", "entityId" to entity,
                 "operationType" to "UPSERT", "baseRevision" to known, "syncEpoch" to checkpoint.epoch,
                 "payloadSchemaVersion" to 1, "payload" to linkedMapOf("documentVersionHash" to version,
-                    "progressPercent" to (((ordinal + 1L) * 100 / total).toInt())), "clientCreatedAt" to Instant.now(clock).toString()
+                    "progressPercent" to percent(ordinal, total)), "clientCreatedAt" to Instant.now(clock).toString()
             ))
         ))
         database.execute("""INSERT INTO progress_outbox (id,scope,document_id,version_hash,entity_id,status,body)
             VALUES (?,?,?,?,?,'QUEUED',?)""", id, scope, documentId, version, entity, body)
-        OutboxSummary(id, version, "QUEUED", null, null)
+        return OutboxSummary(id, version, "QUEUED", null, null)
     }
+
+    fun resolution(id: String): ProgressResolution = storage.read { database -> resolution(database, id) }
+
+    fun resolve(id: String, expected: ProgressResolution): OutboxSummary = storage.write { database ->
+        require(resolution(database, id) == expected) { "SYNC_RESOLUTION_CHANGED" }
+        val item = find(database, id)
+        check(database.execute("""UPDATE progress_outbox SET status='DISCARDED' WHERE id=? AND scope=?
+            AND status='BLOCKED' AND error_code='REVISION_CONFLICT'""", id, scope) == 1) { "SYNC_RESOLUTION_CHANGED" }
+        queue(database, item.document, expected.observedRevision)
+    }
+
+    private fun resolution(database: Connection, id: String): ProgressResolution {
+        val item = find(database, id)
+        require(item.status == "BLOCKED" && item.error == "REVISION_CONFLICT") { "SYNC_NOT_REVISION_CONFLICT" }
+        val checkpoint = requireNotNull(pullState(database)) { "SYNC_PULL_FIRST" }.checkpoint
+        val payload = mapper.readTree(item.body)
+        val operation = payload.at("/operations/0")
+        require(payload.path("syncEpoch").longValue() == checkpoint.epoch &&
+            operation.path("syncEpoch").longValue() == checkpoint.epoch) { "SYNC_EPOCH_CHANGED" }
+        val reading = readingPosition(database, item.document)
+        require(reading.first == item.version && progressEntity(reading.first) == item.entity &&
+            operation.path("entityId").asText() == item.entity &&
+            operation.at("/payload/documentVersionHash").asText() == item.version) { "SYNC_LOCAL_VERSION_CHANGED" }
+        require(database.rows("""SELECT 1 FROM progress_outbox WHERE scope=? AND document_id=? AND id<>?
+            AND status IN ('QUEUED','BLOCKED') LIMIT 1""", scope, item.document, id) { getInt(1) }.isEmpty()) {
+            "SYNC_OPERATION_ALREADY_ACTIVE"
+        }
+        val observed = database.rows("""SELECT revision,version_hash,percent,deleted FROM remote_progress
+            WHERE scope=? AND entity_id=?""", scope, item.entity) {
+            RemoteProgress(item.entity, getLong(1), getString(2), (getObject(3) as? Number)?.toInt(), getBoolean(4))
+        }.singleOrNull() ?: throw IllegalArgumentException("SYNC_NEWER_PROGRESS_REQUIRED")
+        require(!observed.deleted) { REMOTE_PROGRESS_DELETED }
+        require(observed.version == item.version) { "SYNC_REMOTE_VERSION_CHANGED" }
+        require(observed.revision > operation.path("baseRevision").longValue()) { "SYNC_NEWER_PROGRESS_REQUIRED" }
+        return ProgressResolution(summary(item), checkpoint.epoch, observed.revision, reading.first, reading.second,
+            percent(reading.second, reading.third), observed.percent)
+    }
+
+    private fun readingPosition(database: Connection, documentId: String): Triple<String, Int, Int> =
+        database.rows("""SELECT document.current_hash, reading_state.ordinal,
+            (SELECT count(*) FROM content_block WHERE version_hash=document.current_hash)
+            FROM document JOIN reading_state ON reading_state.document_id=document.id
+                AND reading_state.version_hash=document.current_hash WHERE document.id=?""", documentId) {
+            Triple(getString(1), getInt(2), getInt(3))
+        }.singleOrNull() ?: throw IllegalArgumentException("CURRENT_READING_POSITION_REQUIRED")
+
+    private fun percent(ordinal: Int, total: Int) = ((ordinal + 1L) * 100 / total).toInt()
 
     fun pull(): ProgressBatch {
         val previous = storage.read(::pullState)

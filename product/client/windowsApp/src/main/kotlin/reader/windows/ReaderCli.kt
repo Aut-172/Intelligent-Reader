@@ -29,6 +29,7 @@ fun main(args: Array<String>) {
             |gui                          open the Windows desktop reader
             |sync pull|status            inspect remote progress without changing local reading positions
             |sync inspect <operation-id> compare queued and last observed progress locally
+            |sync resolve <operation-id> confirm local-only requeue of blocked revision conflict
             |sync rebase                 rebuild observed progress from a newer epoch after confirmation
             |sync queue <document-id> <expected-remote-revision> | sync push|discard <operation-id>
             |""".trimMargin())

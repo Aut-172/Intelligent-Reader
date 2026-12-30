@@ -39,6 +39,14 @@ internal fun runSync(args: Array<String>, path: Path) {
             })
             println("Snapshot only. No request sent and no reading progress changed.")
         }
+        "resolve" -> {
+            need(3)
+            val preview = sync.resolution(args[2])
+            println("Discard blocked operation ${preview.operation.id} and queue a NEW local position operation?")
+            println("Version: ${preview.version}; local: ${preview.localPercent}%; last observed: ${preview.remotePercent}% at revision ${preview.observedRevision}; epoch: ${preview.epoch}.")
+            println("This only changes the local outbox. It will not send a request or change your reading position. Type YES to proceed:")
+            if (readlnOrNull() == "YES") println(sync.resolve(args[2], preview)) else println("SYNC_NOT_RESOLVED")
+        }
         "discard" -> { need(3); println(sync.discard(args[2])); println("Local discard cannot undo a request the gateway already accepted.") }
         else -> throw IllegalArgumentException("INVALID_SYNC_COMMAND (see help)")
     }
