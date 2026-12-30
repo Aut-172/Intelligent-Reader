@@ -8,8 +8,11 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.Editable
+import android.text.InputFilter
 import android.text.Spannable
 import android.text.SpannableString
+import android.text.TextWatcher
 import android.text.style.BackgroundColorSpan
 import android.view.ViewGroup
 import android.widget.Button
@@ -37,6 +40,9 @@ class MainActivity : Activity() {
     private val exportObserver = Observer<List<WorkInfo>> { refreshShelf() }
     private lateinit var status: TextView
     private lateinit var shelf: LinearLayout
+    private lateinit var shelfFilter: EditText
+    private var shelfDocuments: List<LocalDocument> = emptyList()
+    private var shelfRefreshGeneration = 0
     private lateinit var title: TextView
     private lateinit var pages: LinearLayout
     private lateinit var pageLabel: TextView
@@ -87,7 +93,22 @@ class MainActivity : Activity() {
         content.addView(label("笔记导出任务"))
         exportQueue = column(content)
         content.addView(label("文档库"))
-        shelf = column(content)
+        shelf = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        shelfFilter = EditText(this).apply {
+            hint = "按标题筛选本地 TXT / Markdown"
+            setSingleLine(true)
+            filters = arrayOf(InputFilter.LengthFilter(160))
+            setText(savedInstanceState?.getString(SHELF_FILTER).orEmpty())
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(value: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(value: CharSequence?, start: Int, before: Int, count: Int) {
+                    renderShelf()
+                }
+                override fun afterTextChanged(value: Editable?) = Unit
+            })
+        }
+        content.addView(shelfFilter)
+        content.addView(shelf, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         title = label("")
         content.addView(title)
         query = EditText(this).apply {
@@ -236,6 +257,7 @@ class MainActivity : Activity() {
     }
 
     private fun refreshShelf() {
+        val generation = ++shelfRefreshGeneration
         perform({
             library.exportTasks().filter { it.state == EXPORT_WRITING }.forEach { task ->
                 val work = scheduler.getWorkInfosForUniqueWork("$EXPORT_WORK_TAG:${task.id}").get()
@@ -243,6 +265,7 @@ class MainActivity : Activity() {
             }
             Triple(library.importTasks(), library.exportTasks(), library.documents())
         }) { (tasks, exports, documents) ->
+            if (generation != shelfRefreshGeneration) return@perform
             importQueue.removeAllViews()
             tasks.forEach { task ->
                 importQueue.addView(label("${task.title} · ${task.error ?: "等待或正在解析"}"))
@@ -287,12 +310,17 @@ class MainActivity : Activity() {
                     })
                 }
             }
-            shelf.removeAllViews()
-            if (documents.isEmpty()) shelf.addView(label("暂无文档"))
-            documents.forEach { document ->
-                shelf.addView(button(document.title) { open(document) })
-            }
+            shelfDocuments = documents
+            renderShelf()
         }
+    }
+
+    private fun renderShelf() {
+        shelf.removeAllViews()
+        val visible = filterShelfTitles(shelfDocuments, shelfFilter.text.toString())
+        if (shelfDocuments.isEmpty()) shelf.addView(label("暂无文档"))
+        else if (visible.isEmpty()) shelf.addView(label("没有匹配标题"))
+        visible.forEach { document -> shelf.addView(button(document.title) { open(document) }) }
     }
 
     private fun open(document: LocalDocument, target: SearchHit? = null) {
@@ -606,6 +634,7 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         pendingExportTaskId?.let { outState.putString(EXPORT_TASK_ID, it) }
+        outState.putString(SHELF_FILTER, shelfFilter.text.toString())
     }
 
     override fun onDestroy() {
@@ -634,10 +663,16 @@ class MainActivity : Activity() {
         private const val PICK_DOCUMENT = 1
         private const val CREATE_NOTE_EXPORT = 2
         private const val EXPORT_TASK_ID = "export_task_id"
+        private const val SHELF_FILTER = "shelf_filter"
         private const val PAGE_SIZE = 20
         private const val DISPLAY_LIMIT = 12_000
         private const val OUTLINE_LIMIT = 30
     }
+}
+
+internal fun filterShelfTitles(documents: List<LocalDocument>, query: String): List<LocalDocument> {
+    val titleQuery = query.trim()
+    return if (titleQuery.isEmpty()) documents else documents.filter { it.title.contains(titleQuery, ignoreCase = true) }
 }
 
 internal fun restoreBlockIndex(blocks: List<TextBlock>, savedOrdinal: Int?): Int? =
