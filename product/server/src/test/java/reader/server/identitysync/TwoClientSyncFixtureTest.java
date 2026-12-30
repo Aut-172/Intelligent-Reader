@@ -63,6 +63,8 @@ class TwoClientSyncFixtureTest {
         Path ready = directory.resolve("ready.json");
         Path temporary = directory.resolve("ready.tmp");
         Path done = directory.resolve("done");
+        Path epochRequest = directory.resolve("advance-epoch.request");
+        Path epochResponse = directory.resolve("advance-epoch.response");
         assertThat(directory).isDirectory();
         assertThat(ready).doesNotExist();
         assertThat(done).doesNotExist();
@@ -80,15 +82,56 @@ class TwoClientSyncFixtureTest {
             Files.move(temporary, ready, StandardCopyOption.ATOMIC_MOVE);
             published = true;
             long started = System.nanoTime();
+            boolean advanced = false;
             while (!Files.isRegularFile(done) && System.nanoTime() - started < Duration.ofMinutes(3).toNanos()) {
+                if (!advanced && Files.isRegularFile(epochRequest)) {
+                    assertThat(Files.readString(epochRequest)).isEqualTo("advance");
+                    advanceEpochPreservingHistory(account);
+                    Path response = directory.resolve("advance-epoch.response.tmp");
+                    Files.writeString(response, "2", StandardOpenOption.CREATE_NEW);
+                    Files.move(response, epochResponse, StandardCopyOption.ATOMIC_MOVE);
+                    advanced = true;
+                }
                 Thread.sleep(100);
             }
             assertThat(done).as("Windows test did not signal completion").isRegularFile();
             assertThat(Files.readString(done)).as("Windows HTTP sync scenario").isEqualTo("passed");
+            assertThat(advanced).as("Fixture epoch advance was requested and acknowledged").isTrue();
         } finally {
             if (published) Files.deleteIfExists(ready);
             Files.deleteIfExists(temporary);
+            Files.deleteIfExists(directory.resolve("advance-epoch.tmp"));
+            Files.deleteIfExists(epochRequest);
+            Files.deleteIfExists(directory.resolve("advance-epoch.response.tmp"));
+            Files.deleteIfExists(epochResponse);
         }
+    }
+
+    private void advanceEpochPreservingHistory(UUID account) {
+        assertThat(jdbc.queryForObject("SELECT sync_epoch FROM identity_sync.account WHERE id=?", Long.class, account))
+                .isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT revision FROM identity_sync.account WHERE id=?", Long.class, account))
+                .isEqualTo(4L);
+        assertThat(count("identity_sync.account_change_log", account)).isEqualTo(4L);
+        assertThat(count("identity_sync.sync_state", account)).isEqualTo(2L);
+        assertThat(count("identity_sync.tombstone", account)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT revision FROM identity_sync.tombstone WHERE account_id=?", Long.class, account))
+                .isEqualTo(3L);
+        assertThat(jdbc.update("UPDATE identity_sync.account SET sync_epoch=sync_epoch+1 " +
+                "WHERE id=? AND sync_epoch=1 AND revision=4", account)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT sync_epoch FROM identity_sync.account WHERE id=?", Long.class, account))
+                .isEqualTo(2L);
+        assertThat(jdbc.queryForObject("SELECT revision FROM identity_sync.account WHERE id=?", Long.class, account))
+                .isEqualTo(4L);
+        assertThat(count("identity_sync.account_change_log", account)).isEqualTo(4L);
+        assertThat(count("identity_sync.sync_state", account)).isEqualTo(2L);
+        assertThat(count("identity_sync.tombstone", account)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT revision FROM identity_sync.tombstone WHERE account_id=?", Long.class, account))
+                .isEqualTo(3L);
+    }
+
+    private long count(String table, UUID account) {
+        return jdbc.queryForObject("SELECT count(*) FROM " + table + " WHERE account_id=?", Long.class, account);
     }
 
     private Map<String, String> session(String login, String password) {

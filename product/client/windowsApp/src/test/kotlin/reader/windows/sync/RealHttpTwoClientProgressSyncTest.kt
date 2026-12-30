@@ -149,12 +149,48 @@ class RealHttpTwoClientProgressSyncTest {
             assertEquals(0, firstLibrary.position(firstDocument.id)?.ordinal)
             assertEquals(1, secondLibrary.position(secondDocument.id)?.ordinal)
             assertEquals(0, secondLibrary.position(retainedDocument.id)?.ordinal)
+            val beforeRebase = second.pull().checkpoint
+            val observedBeforeRebase = second.observed()
+            assertEquals(4L, beforeRebase.revision)
+            assertEquals(listOf(RemoteProgress(entity, 3, firstDocument.version, null, true), retainedProgress),
+                observedBeforeRebase)
+            advanceFixtureEpoch(fixture, beforeRebase.epoch + 1)
+            assertEquals("REBASE_REQUIRED", assertFailsWith<SyncRejected> {
+                secondRemote.pull(beforeRebase.cursor)
+            }.code)
+            assertEquals("REBASE_REQUIRED", assertFailsWith<SyncRejected> { second.pull() }.code)
+            assertEquals(observedBeforeRebase, second.observed())
+            assertEquals(RebaseResult(beforeRebase.epoch + 1, 2), second.rebase())
+            assertEquals(observedBeforeRebase, second.observed())
+            val rebased = second.pull()
+            assertEquals(beforeRebase.epoch + 1, rebased.checkpoint.epoch)
+            assertEquals(4L, rebased.checkpoint.revision)
+            assertTrue(rebased.changes.isEmpty())
+            assertEquals("SYNC_REMOTE_PROGRESS_DELETED",
+                assertFailsWith<IllegalArgumentException> { second.queue(secondDocument.id, 3) }.message)
+            assertEquals("AUTH_REQUIRED", assertFailsWith<SyncRejected> { first.pull() }.code)
+            assertEquals("QUEUED", first.outbox().single { it.id == pending.id }.status)
+            assertTrue(retainedProgress in first.observed())
+            assertEquals(0, firstLibrary.position(firstDocument.id)?.ordinal)
+            assertEquals(1, secondLibrary.position(secondDocument.id)?.ordinal)
+            assertEquals(0, secondLibrary.position(retainedDocument.id)?.ordinal)
             passed = true
         } finally {
             val result = Files.writeString(fixture.resolve("done.tmp"), if (passed) "passed" else "failed",
                 StandardOpenOption.CREATE_NEW)
             Files.move(result, fixture.resolve("done"), StandardCopyOption.ATOMIC_MOVE)
         }
+    }
+
+    private fun advanceFixtureEpoch(fixture: Path, expectedEpoch: Long) {
+        val request = Files.writeString(fixture.resolve("advance-epoch.tmp"), "advance",
+            StandardOpenOption.CREATE_NEW)
+        Files.move(request, fixture.resolve("advance-epoch.request"), StandardCopyOption.ATOMIC_MOVE)
+        val response = fixture.resolve("advance-epoch.response")
+        val deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos()
+        while (!Files.isRegularFile(response) && System.nanoTime() < deadline) Thread.sleep(100)
+        assertTrue(Files.isRegularFile(response), "Fixture did not advance the isolated account epoch")
+        assertEquals(expectedEpoch.toString(), Files.readString(response))
     }
 
     private fun revokeDevice(origin: URI, actor: Device, target: UUID, revision: Long) {
