@@ -10,9 +10,9 @@ import java.nio.file.StandardOpenOption.WRITE
 
 internal fun formatNotesMarkdown(notes: List<Note>): String = buildString {
     appendLine("# Reading notes")
-    for (note in notes) {
+    notes.forEachIndexed { index, note ->
         appendLine()
-        appendLine("## Block ${note.ordinal} — ${note.version}${if (note.stale) " (stale)" else ""}")
+        appendLine("## Note ${index + 1}${if (note.stale) " (previous version)" else ""}")
         note.text.lineSequence().forEach { appendLine("> $it") }
     }
 }

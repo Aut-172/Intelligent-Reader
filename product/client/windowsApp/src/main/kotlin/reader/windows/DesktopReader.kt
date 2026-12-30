@@ -21,8 +21,11 @@ import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.GridLayout
 import java.awt.Insets
+import java.awt.Rectangle
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
+import java.awt.event.FocusAdapter
+import java.awt.event.FocusEvent
 import java.nio.file.Path
 import java.nio.file.Files
 import javax.swing.BorderFactory
@@ -34,6 +37,7 @@ import javax.swing.JFileChooser
 import javax.swing.JFrame
 import javax.swing.ImageIcon
 import javax.swing.JLabel
+import javax.swing.JLayeredPane
 import javax.swing.JList
 import javax.swing.JOptionPane
 import javax.swing.JPanel
@@ -45,7 +49,9 @@ import javax.swing.JTextPane
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.SwingWorker
+import javax.swing.Timer
 import javax.swing.border.EmptyBorder
+import javax.swing.text.DefaultHighlighter
 import javax.swing.text.SimpleAttributeSet
 import javax.swing.text.StyleConstants
 
@@ -73,7 +79,9 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
     private val window = JFrame(if (offlineDemo) "Intelligent Reader — Offline demo" else "Intelligent Reader — Local workspace")
     private val list = JList<String>().apply { selectionMode = ListSelectionModel.SINGLE_SELECTION }
     private val content = JTextPane().apply { isEditable = false }
-    private val annotationButton = JButton("Add annotation")
+    private val annotationButton = JButton("添加批注")
+    private val annotationTimer = Timer(150) { updateAnnotationAction() }.apply { isRepeats = false }
+    private val annotationPainter = DefaultHighlighter.DefaultHighlightPainter(Color(0xF4E6BB))
     private val status = JLabel("Opening local library…")
     private val readingTitle = JLabel("阅读 · Reader")
     private val readingHint = JLabel("选择书架中的文档，开始阅读")
@@ -206,10 +214,23 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         annotationButton.apply {
             styleButton(this, true)
             isVisible = false
-            toolTipText = "Annotate selected reading text"
+            isFocusable = false
+            toolTipText = "为选中文字添加批注（Ctrl+Shift+M）"
             addActionListener { addAnnotation() }
         }
-        content.addCaretListener { updateAnnotationAction() }
+        window.layeredPane.add(annotationButton, JLayeredPane.POPUP_LAYER, 0)
+        content.addCaretListener {
+            annotationButton.isVisible = false
+            annotationTimer.restart()
+        }
+        content.addFocusListener(object : FocusAdapter() {
+            override fun focusGained(event: FocusEvent) { annotationTimer.restart() }
+            override fun focusLost(event: FocusEvent) { annotationButton.isVisible = false }
+        })
+        content.inputMap.put(javax.swing.KeyStroke.getKeyStroke("ctrl shift M"), "annotate-selection")
+        content.actionMap.put("annotate-selection", object : javax.swing.AbstractAction() {
+            override fun actionPerformed(event: java.awt.event.ActionEvent) { addAnnotation() }
+        })
         button("Edit note", actions) editNote@{
             val document = selected() ?: return@editNote
             load { library -> library.notes(document.id).filter { !it.stale && it.version == document.version } }
@@ -309,7 +330,6 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             border = BorderFactory.createLineBorder(ReaderPalette.line)
             add(JPanel(BorderLayout()).apply {
                 background = ReaderPalette.paper
-                add(annotationButton, BorderLayout.EAST)
                 add(JPanel().apply {
                 layout = BoxLayout(this, BoxLayout.Y_AXIS)
                 background = ReaderPalette.paper
@@ -340,6 +360,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             add(JScrollPane(content).apply {
                 border = null
                 viewport.background = ReaderPalette.paper
+                viewport.addChangeListener { if (annotationButton.isVisible) updateAnnotationAction() }
                 verticalScrollBar.unitIncrement = 22
             }, BorderLayout.CENTER)
         }
@@ -379,26 +400,40 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
     private fun selected() = documents.getOrNull(list.selectedIndex)
 
     private fun updateAnnotationAction() {
-        annotationButton.isVisible = !loading && displayedDocument == selected() &&
-            displayedPage?.selection(content.selectionStart, content.selectionEnd) != null
+        annotationButton.isVisible = false
+        if (loading || !content.hasFocus() || displayedDocument != selected() ||
+            displayedPage?.selection(content.selectionStart, content.selectionEnd) == null) return
+        val viewport = content.visibleRect
+        val caret = content.modelToView2D(content.caret.dot)?.bounds ?: return
+        if (!caret.intersects(viewport) && !viewport.contains(caret.location)) return
+        val size = annotationButton.preferredSize
+        if (viewport.width < size.width || viewport.height < size.height) return
+        val x = caret.x.coerceIn(viewport.x, viewport.x + viewport.width - size.width)
+        val below = caret.y + caret.height + 6
+        val y = (if (below + size.height <= viewport.y + viewport.height) below else caret.y - size.height - 6)
+            .coerceIn(viewport.y, viewport.y + viewport.height - size.height)
+        annotationButton.bounds = SwingUtilities.convertRectangle(content, Rectangle(x, y, size.width, size.height),
+            window.layeredPane)
+        annotationButton.isVisible = true
     }
 
     private fun addAnnotation() {
+        if (loading) return
         val document = displayedDocument?.takeIf { it == selected() } ?: return
         val selection = displayedPage?.selection(content.selectionStart, content.selectionEnd) ?: return
         val editor = JTextArea(5, 42).apply { lineWrap = true; wrapStyleWord = true }
         val panel = JPanel(BorderLayout(0, 8)).apply {
-            add(JLabel("Selected: ${selection.quote.replace(Regex("\\s+"), " ").take(120)}"), BorderLayout.NORTH)
+            add(JLabel("选中：${selection.quote.replace(Regex("\\s+"), " ").take(120)}"), BorderLayout.NORTH)
             add(JScrollPane(editor), BorderLayout.CENTER)
         }
-        if (JOptionPane.showConfirmDialog(window, panel, "Add annotation", JOptionPane.OK_CANCEL_OPTION,
+        if (JOptionPane.showConfirmDialog(window, panel, "添加批注", JOptionPane.OK_CANCEL_OPTION,
                 JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return
         val note = editor.text.trim()
         if (note.isEmpty()) { status.text = "Write an annotation before saving."; return }
         val saved = annotationText(selection, note)
         if (saved.length > 8_000) { status.text = "Annotation is too long."; return }
         load { library -> library.saveNote(document.id, document.version, selection.ordinal, saved) }
-            .then { if (selected() == document) read(document, selection.ordinal) }
+            .then { note -> if (selected() == document) read(document, selection.ordinal, note = note) }
     }
 
     private fun changeReadingSize(delta: Int) {
@@ -789,8 +824,9 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                 "CITATION_CHANGED_REFRESH"
             }
             val match = if (targetOrdinal != null && searchPhrase != null) rendered.searchRange(targetOrdinal, searchPhrase) else null
-            page to (excerpt ?: match)
-        }.then { (page, selection) ->
+            val annotations = notes.filter { !it.stale && it.version == document.version }.mapNotNull(page::annotationRange)
+            Triple(page, excerpt ?: match ?: note?.let(page::annotationRange), annotations)
+        }.then { (page, selection, annotations) ->
             if (readerRequest == request && selected() == document) {
                 val rendered = page.content
                 displayedDocument = document
@@ -799,6 +835,8 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                 readingTitle.text = document.title
                 readingHint.text = "${document.status}${document.degradation?.let { " · $it" }.orEmpty()}  ·  本地阅读"
                 content.styledDocument = page.styled
+                content.highlighter.removeAllHighlights()
+                annotations.forEach { content.highlighter.addHighlight(it.first, it.last + 1, annotationPainter) }
                 val targetOffset = targetOrdinal?.let(rendered::offsetAt)
                 content.caretPosition = targetOffset ?: 0
                 selection?.let { range ->
@@ -807,6 +845,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                 }
                 status.text = when {
                     selection != null && evidence != null -> "Opened verified excerpt."
+                    selection != null && note != null -> "已定位到批注选区。"
                     selection != null -> "Opened search match."
                     searchPhrase != null && targetOffset != null ->
                         "Opened result; match not highlighted (index text normalization)."
@@ -951,7 +990,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                 conflicts.forEach { entry ->
                     val conflict = checkNotNull(entry.conflict)
                     appendLine()
-                    appendLine("Revision ${entry.revision} — paragraph ${conflict.note.anchor.anchorOrdinal}")
+                    appendLine("Revision ${entry.revision} — note conflict")
                     appendLine("Base revision ${conflict.baseRevision} · ${conflict.createdAt}")
                     appendLine(conflict.note.text)
                 }

@@ -32,7 +32,7 @@ class NoteExportTest {
         val expected = buildString {
             appendLine("# Reading notes")
             appendLine()
-            appendLine("## Block 0 — ${selected.version}")
+            appendLine("## Note 1")
             appendLine("> 中文")
             appendLine("> Second line")
         }

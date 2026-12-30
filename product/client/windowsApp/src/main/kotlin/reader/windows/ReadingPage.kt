@@ -3,6 +3,7 @@ package reader.windows
 import reader.windows.ai.Evidence
 import reader.windows.local.Block
 import reader.windows.local.Document
+import reader.windows.local.Note
 import reader.windows.local.Position
 import java.awt.Color
 import javax.swing.text.DefaultStyledDocument
@@ -21,6 +22,20 @@ internal class ReadingPage(val content: ReaderContent, val styled: DefaultStyled
             else null
     }
 
+    fun annotationRange(note: Note): IntRange? {
+        if (note.stale || !note.text.startsWith("Quote: ")) return null
+        val anchor = content.anchors.singleOrNull { it.ordinal == note.ordinal } ?: return null
+        val length = anchor.end - 2 - anchor.bodyStart
+        for (match in annotationRangeMarker.findAll(note.text)) {
+            val start = match.groupValues[1].toIntOrNull() ?: continue
+            val end = match.groupValues[2].toIntOrNull() ?: continue
+            if (start < 0 || start >= end || end > length) continue
+            val range = anchor.bodyStart + start until anchor.bodyStart + end
+            if (note.text.substring("Quote: ".length, match.range.first) == content.text.substring(range)) return range
+        }
+        return null
+    }
+
     fun excerptRange(evidence: Evidence): IntRange? {
         val offsets = sourceOffsets[evidence.ordinal] ?: return null
         if (evidence.text.isEmpty() || evidence.start < 0 || evidence.start > offsets.size - evidence.text.length) return null
@@ -31,6 +46,8 @@ internal class ReadingPage(val content: ReaderContent, val styled: DefaultStyled
             start until start + evidence.text.length else null
     }
 }
+
+private val annotationRangeMarker = Regex("\nRange: ([0-9]+)–([0-9]+)\n\n")
 
 internal fun renderReadingPage(document: Document, blocks: List<Block>, position: Position?,
                                ink: Color = Color(0x302E29), accent: Color = Color(0x245E55),

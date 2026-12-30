@@ -3,6 +3,7 @@ package reader.windows
 import reader.windows.ai.Evidence
 import reader.windows.local.Block
 import reader.windows.local.Document
+import reader.windows.local.Note
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -42,5 +43,15 @@ class ReadingPageTest {
         assertEquals("# literal\n\n", plain.content.text)
         assertEquals("# literal", plain.content.text.substring(requireNotNull(plain.excerptRange(
             Evidence("doc", "v1", 0, 0, "# literal")))))
+    }
+
+    @Test fun restoresOnlyTheExactSavedAnnotationSelection() {
+        val page = renderReadingPage(markdown, listOf(Block(5, null, null, "**same** same")), null)
+        val start = page.content.text.lastIndexOf("same")
+        val selection = requireNotNull(page.selection(start, start + 4))
+        val note = Note("note", "v1", 5, annotationText(selection, "My comment"), false)
+        assertEquals(start until start + 4, page.annotationRange(note))
+        assertNull(page.annotationRange(note.copy(text = note.text.replace("Quote: same", "Quote: other"))))
+        assertNull(page.annotationRange(note.copy(stale = true)))
     }
 }
