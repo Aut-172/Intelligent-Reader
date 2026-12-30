@@ -47,6 +47,9 @@ jobs:
         with:
           gradle-version: '9.5.1'
       - run: gradle -p product/client --no-daemon --console=plain :shared:jvmTest :windowsApp:test :windowsApp:installDist
+      - name: Smoke test the offline demo distribution
+        shell: pwsh
+        run: ./product/scripts/test-windows-demo.ps1
       - name: Save Windows development distribution
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f

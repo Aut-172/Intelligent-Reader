@@ -14,6 +14,8 @@
 
 - Android 需要 Android 12 或更新版本。把样例复制到设备的 Downloads；用空白测试安装演示。如果已有安装且 APK 签名不兼容，改用模拟器或另一台测试设备，不卸载、不清除资料。
 
+Windows 分发包也可以先跑一次 CLI 冒烟检查：在仓库根目录执行 `./product/scripts/test-windows-demo.ps1`，或用 `-InstallDirectory` 指定已解压的分发目录。脚本用独立临时 SQLite 库检查导入、检索、续读和导出，保留合成夹具供排查，不验收 GUI 或 Android。
+
 ## 演示顺序
 
 | 步骤 | Windows | Android | 预期 |
