@@ -7,6 +7,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,6 +54,77 @@ class ProgressHttpTest {
             assertEquals(listOf(RemoteProgress(entity.toString(), 2, hash, 75, false)), batch.changes)
             assertEquals("GET /api/v1/sync/pull?limit=100 HTTP/1.1", request().line)
             assertEquals("1", request().headers["x-contract-version"])
+        }
+    }
+
+    @Test fun noteFeedPageReadsAnchoredNotesConflictsAndTombstonesWithoutProgress() {
+        val original = UUID.randomUUID()
+        val conflict = UUID.randomUUID()
+        val progress = UUID.randomUUID()
+        val hash = "a".repeat(64)
+        val anchor = """"documentVersionHash":"$hash","anchorProfile":"TEXT_V1","anchorOrdinal":3,"text":"memo""""
+        val response = """{"syncEpoch":2,"serverRevision":5,"nextCursor":"next","changes":[
+            {"revision":1,"entityType":"SHORT_NOTE","entityId":"$original","deleted":false,
+             "payload":{"documentVersionHash":"$hash","text":"legacy"}},
+            {"revision":2,"entityType":"READING_PROGRESS","entityId":"$progress","deleted":false,
+             "payload":{"documentVersionHash":"$hash","progressPercent":50}},
+            {"revision":3,"entityType":"SHORT_NOTE","entityId":"$original","deleted":false,"payload":{$anchor}},
+            {"revision":4,"entityType":"SHORT_NOTE_CONFLICT","entityId":"$conflict","deleted":false,
+             "payload":{$anchor,"originalNoteId":"$original","baseRevision":2,"sourceDeviceId":"$device",
+                        "clientCreatedAt":"2026-01-01T00:00:00Z","createdAt":"2026-01-02T00:00:00Z"}},
+            {"revision":5,"entityType":"SHORT_NOTE","entityId":"$original","deleted":true,"payload":null}]}"""
+        gateway(200, response) { remote, request ->
+            val batch = remote.pullShortNoteFeedPage()
+            assertEquals(ProgressCheckpoint(2, 5, "next"), batch.checkpoint)
+            assertEquals(listOf(1L, 2L, 3L, 4L, 5L), batch.revisions)
+            assertEquals(listOf(3L, 4L, 5L), batch.changes.map { it.revision })
+            assertEquals(original.toString(), batch.changes[0].entityId)
+            assertEquals("memo", batch.changes[0].note?.text)
+            assertEquals(3, batch.changes[0].note?.anchor?.anchorOrdinal)
+            assertEquals(original.toString(), batch.changes[1].conflict?.originalNoteId)
+            assertEquals(2L, batch.changes[1].conflict?.baseRevision)
+            assertTrue(batch.changes[2].deleted)
+            assertNull(batch.changes[2].note)
+            assertEquals("GET /api/v1/sync/pull?limit=100 HTTP/1.1", request().line)
+        }
+    }
+
+    @Test fun noteFeedPageReusesCursorAndRejectsInvalidPages() {
+        gateway(200, """{"syncEpoch":1,"serverRevision":0,"nextCursor":"next","changes":[]}""") { remote, request ->
+            assertTrue(remote.pullShortNoteFeedPage("a+b/=").changes.isEmpty())
+            assertEquals("GET /api/v1/sync/pull?limit=100&cursor=a%2Bb%2F%3D HTTP/1.1", request().line)
+        }
+        val local = ProgressHttp(URI("http://127.0.0.1:45678"), { token }, session, device)
+        for (cursor in listOf("", "a".repeat(2049))) {
+            assertEquals("SYNC_INVALID_CURSOR", assertThrows(IllegalArgumentException::class.java) {
+                local.pullShortNoteFeedPage(cursor)
+            }.message)
+        }
+        val noCredential = ProgressHttp(URI("http://127.0.0.1:45678"), { null }, session, device)
+        assertEquals("AUTH_REQUIRED", assertThrows(ProgressHttpRejected::class.java) {
+            noCredential.pullShortNoteFeedPage()
+        }.code)
+        for (body in listOf(
+            """{"syncEpoch":1,"serverRevision":2,"nextCursor":"next","changes":[{"revision":2}]}""",
+            """{"syncEpoch":1,"serverRevision":2,"nextCursor":"next","changes":[{"revision":1},{"revision":1}]}""",
+            """{"syncEpoch":1,"serverRevision":1,"nextCursor":"next","changes":[
+                {"revision":1,"entityType":"SHORT_NOTE","entityId":"${UUID.randomUUID()}","deleted":false,
+                 "payload":{"documentVersionHash":"${"a".repeat(64)}","anchorProfile":"TEXT_V1",
+                            "anchorOrdinal":1.5,"text":"memo"}}]}""",
+            """{"syncEpoch":1,"serverRevision":1,"nextCursor":"next","changes":[
+                {"revision":1,"entityType":"SHORT_NOTE","entityId":"${UUID.randomUUID()}",
+                 "deleted":true,"payload":{"text":"unexpected"}}]}""",
+            """{"syncEpoch":1,"serverRevision":101,"nextCursor":"next","changes":[
+                ${ (1..101).joinToString(",") { """{"revision":$it,"entityType":"OTHER"}""" } }]}"""
+        )) gateway(200, body) { remote, _ ->
+            assertEquals("SYNC_INVALID_RESPONSE", assertThrows(IllegalStateException::class.java) {
+                remote.pullShortNoteFeedPage()
+            }.message)
+        }
+        gateway(503, """{"code":"SYNC_UNAVAILABLE"}""") { remote, _ ->
+            assertEquals("SYNC_UNAVAILABLE", assertThrows(ProgressHttpRejected::class.java) {
+                remote.pullShortNoteFeedPage()
+            }.code)
         }
     }
 

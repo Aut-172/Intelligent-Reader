@@ -1,5 +1,7 @@
 package reader.androidapp
 
+import reader.core.ShortNoteChangeFeed
+import reader.core.ShortNoteFeedChange
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -21,7 +23,11 @@ internal data class ProgressCheckpoint(val epoch: Long, val revision: Long, val 
 internal data class RemoteProgress(val entityId: String, val revision: Long, val version: String?, val percent: Int?, val deleted: Boolean)
 internal data class ProgressBatch(val checkpoint: ProgressCheckpoint, val changes: List<RemoteProgress>,
                                   val revisions: List<Long> = changes.map { it.revision })
+internal data class ShortNoteFeedBatch(val checkpoint: ProgressCheckpoint, val changes: List<ShortNoteFeedChange>,
+                                       val revisions: List<Long>)
 internal class ProgressHttpRejected(val code: String, val conflict: Boolean) : IllegalStateException(code)
+private data class PullPage(val checkpoint: ProgressCheckpoint, val entries: List<Map<String, Any?>>,
+                            val revisions: List<Long>)
 
 internal class ProgressHttp(origin: URI, private val credential: () -> String?,
                             private val session: UUID, private val device: UUID) {
@@ -43,6 +49,32 @@ internal class ProgressHttp(origin: URI, private val credential: () -> String?,
     }
 
     fun pull(cursor: String? = null): ProgressBatch {
+        val page = pullPage(cursor)
+        return ProgressBatch(page.checkpoint, page.entries.filter { it.string("entityType") == "READING_PROGRESS" }
+            .map { it.progress(page.checkpoint.revision) }, page.revisions)
+    }
+
+    fun pullShortNoteFeedPage(cursor: String? = null): ShortNoteFeedBatch {
+        val page = pullPage(cursor)
+        val changes = page.entries.filter {
+            it.string("entityType") in setOf("SHORT_NOTE", "SHORT_NOTE_CONFLICT")
+        }.mapNotNull { entry ->
+            val entity = entry.string("entityId")
+            check(runCatching { UUID.fromString(entity).toString() == entity }.getOrDefault(false)) {
+                "SYNC_INVALID_RESPONSE"
+            }
+            val deleted = entry["deleted"] as? Boolean ?: error("SYNC_INVALID_RESPONSE")
+            check(!deleted || entry["payload"] == null) { "SYNC_INVALID_RESPONSE" }
+            val payload = if (deleted) emptyMap() else entry["payload"].objectValue().feedPayload()
+            runCatching {
+                ShortNoteChangeFeed.parse(entry.number("revision", 1), entry.string("entityType"), entity,
+                    deleted, payload)
+            }.getOrElse { throw IllegalStateException("SYNC_INVALID_RESPONSE", it) }
+        }
+        return ShortNoteFeedBatch(page.checkpoint, changes, page.revisions)
+    }
+
+    private fun pullPage(cursor: String?): PullPage {
         require(cursor == null || cursor.length in 1..2048) { "SYNC_INVALID_CURSOR" }
         val target = "sync/pull?limit=100" + (cursor?.let { "&cursor=${URLEncoder.encode(it, "UTF-8")}" } ?: "")
         val reply = send(target)
@@ -61,8 +93,7 @@ internal class ProgressHttp(origin: URI, private val credential: () -> String?,
                 "SYNC_INVALID_RESPONSE"
             }
         }
-        return ProgressBatch(checkpoint, entries.filter { it.string("entityType") == "READING_PROGRESS" }
-            .map { it.progress(checkpoint.revision) }, revisions)
+        return PullPage(checkpoint, entries, revisions)
     }
 
     fun push(id: String, body: String): Long {
@@ -194,6 +225,10 @@ internal class ProgressHttp(origin: URI, private val credential: () -> String?,
         check(version.matches(Regex("[a-f0-9]{64}")) && percent <= 100) { "SYNC_INVALID_RESPONSE" }
         return RemoteProgress(entity, revision, version, percent.toInt(), false)
     }
+}
+
+private fun Map<String, Any?>.feedPayload(): Map<String, Any?> = mapValues { (_, value) ->
+    if (value is ProgressJson.Number) value.text.toLongOrNull() ?: value else value
 }
 
 private fun Any?.objectValue(): Map<String, Any?> {

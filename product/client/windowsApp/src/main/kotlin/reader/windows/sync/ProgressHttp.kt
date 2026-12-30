@@ -1,7 +1,9 @@
 package reader.windows.sync
 
 import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.core.type.TypeReference
 import com.fasterxml.jackson.databind.ObjectMapper
+import reader.core.ShortNoteChangeFeed
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URI
@@ -59,6 +61,47 @@ internal class ProgressHttp(origin: URI, private val token: String, private val 
         }
         val progress = changes.filter { it.path("entityType").asText() == "READING_PROGRESS" }.map { it.toProgress(checkpoint.revision) }
         return ProgressBatch(checkpoint, progress, revisions)
+    }
+
+    internal fun pullNotes(previous: NotePullCheckpoint? = null): NotePullPage {
+        check(previous == null || previous.scope == scope) { "SYNC_SCOPE_MISMATCH" }
+        validateSession()
+        val cursor = previous?.cursor
+        val target = "sync/pull?limit=100" + (cursor?.let { "&cursor=${URLEncoder.encode(it, Charsets.UTF_8)}" } ?: "")
+        val response = send(request(target).GET().build())
+        val epoch = response.number("syncEpoch", 1)
+        val serverRevision = response.number("serverRevision", 0)
+        val nextCursor = response.path("nextCursor").textValue()?.takeIf { it.length in 1..2048 }
+            ?: error("SYNC_INVALID_RESPONSE")
+        check(previous == null || (epoch == previous.epoch && serverRevision >= previous.serverRevision)) {
+            "SYNC_REBASE_REQUIRED"
+        }
+        val changes = response.path("changes")
+        check(changes.isArray && changes.size() <= 100) { "SYNC_INVALID_RESPONSE" }
+        var consumed = previous?.consumedRevision ?: 0L
+        val notes = changes.map { change ->
+            val revision = change.number("revision", 1)
+            check(revision <= serverRevision && revision - 1 == consumed) { "SYNC_INVALID_RESPONSE" }
+            consumed = revision
+            val entityType = change.path("entityType").textValue()?.takeIf { it.isNotBlank() }
+                ?: error("SYNC_INVALID_RESPONSE")
+            val entityId = change.path("entityId").textValue()
+                ?.let { runCatching { UUID.fromString(it).toString() }.getOrNull() }
+                ?: error("SYNC_INVALID_RESPONSE")
+            val deleted = change.path("deleted")
+            check(deleted.isBoolean) { "SYNC_INVALID_RESPONSE" }
+            if (entityType != "SHORT_NOTE" && entityType != "SHORT_NOTE_CONFLICT") return@map null
+            val payload = change.path("payload")
+            check(payload.isObject) { "SYNC_INVALID_RESPONSE" }
+            try {
+                val fields: Map<String, Any?> = mapper.convertValue(payload, object : TypeReference<Map<String, Any?>>() {})
+                ShortNoteChangeFeed.parse(revision, entityType, entityId, deleted.booleanValue(), fields)
+            } catch (exception: IllegalArgumentException) {
+                throw IllegalStateException("SYNC_INVALID_RESPONSE", exception)
+            }
+        }.filterNotNull()
+        check(if (changes.size() == 0) consumed == serverRevision else nextCursor != cursor) { "SYNC_INVALID_RESPONSE" }
+        return NotePullPage(NotePullCheckpoint(scope, epoch, serverRevision, consumed, nextCursor), notes)
     }
 
     override fun push(id: String, body: String): Long {
