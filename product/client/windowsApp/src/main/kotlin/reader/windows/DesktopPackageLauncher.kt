@@ -9,8 +9,18 @@ object DesktopPackageLauncher {
     @JvmStatic
     fun main(args: Array<String>) {
         val mode = DesktopLaunchMode.fromArguments(args)
-        if (mode != null) openDesktopReader(mode)
-        else SwingUtilities.invokeLater { showDesktopStartupError() }
+        if (mode != null) {
+            configurePackagedTokenizer(System.getProperty("jpackage.app-path"))
+            openDesktopReader(mode)
+        } else SwingUtilities.invokeLater { showDesktopStartupError() }
+    }
+}
+
+internal fun configurePackagedTokenizer(appPath: String?) {
+    val nativeLibrary = appPath?.let { Path.of(it).toAbsolutePath().parent }
+        ?.resolve("app/tokenizer-native/tokenizers.dll")
+    if (nativeLibrary != null && Files.isRegularFile(nativeLibrary)) {
+        System.setProperty("RUST_LIBRARY_PATH", nativeLibrary.toString())
     }
 }
 

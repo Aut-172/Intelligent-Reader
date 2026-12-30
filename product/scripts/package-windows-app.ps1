@@ -66,6 +66,19 @@ foreach ($library in $libraries) {
         throw "Packaged library is missing or changed: $relative (partial output: $package)"
     }
 }
+$tokenizers = @($libraries | Where-Object Name -like 'tokenizers-*.jar')
+if ($tokenizers.Count -ne 1) { throw 'Expected a single tokenizer JAR in the Windows distribution.' }
+$nativeFolder = Join-Path $image 'app/tokenizer-native'
+New-Item -ItemType Directory -Path $nativeFolder | Out-Null
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$tokenizerJar = [IO.Compression.ZipFile]::OpenRead($tokenizers[0].FullName)
+try {
+    foreach ($name in 'tokenizers.dll', 'libwinpthread-1.dll', 'libgcc_s_seh-1.dll', 'libstdc++-6.dll') {
+        $entry = $tokenizerJar.GetEntry("native/lib/win-x86_64/cpu/$name")
+        if (!$entry -or $entry.Length -eq 0) { throw "Tokenizer JAR is missing the Windows CPU library: $name" }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $nativeFolder $name))
+    }
+} finally { $tokenizerJar.Dispose() }
 foreach ($name in @('IntelligentReader', 'IntelligentReaderDemo')) {
     $config = Get-Content -Raw -LiteralPath (Join-Path $image "app/$name.cfg")
     if (!$config.Contains('reader.windows.DesktopPackageLauncher')) {
