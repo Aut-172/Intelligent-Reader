@@ -1,6 +1,7 @@
 package reader.windows.sync
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import reader.core.ReadingProgressContract
 import reader.windows.local.Storage
 import reader.windows.local.execute
 import reader.windows.local.rows
@@ -112,7 +113,7 @@ internal class ProgressSync(database: Path, private val scope: String, private v
             Triple(getString(1), getInt(2), getInt(3))
         }.singleOrNull() ?: throw IllegalArgumentException("CURRENT_READING_POSITION_REQUIRED")
 
-    private fun percent(ordinal: Int, total: Int) = ((ordinal + 1L) * 100 / total).toInt()
+    private fun percent(ordinal: Int, total: Int) = ReadingProgressContract.percent(ordinal, total)
 
     fun pull(): ProgressBatch {
         val previous = storage.read(::pullState)
@@ -306,7 +307,7 @@ internal class ProgressSync(database: Path, private val scope: String, private v
     }
 }
 
-internal fun progressEntity(version: String): String = UUID.nameUUIDFromBytes("reader-progress-v1:$version".encodeToByteArray()).toString()
+internal fun progressEntity(version: String): String = ReadingProgressContract.entityId(version)
 
 private fun ProgressInspection.guidance(): String = when {
     !currentLocalVersion -> "SYNC_LOCAL_VERSION_CHANGED: inspect ${operation.id}; discard explicitly after review. Restore a current reading position before queueing again."
