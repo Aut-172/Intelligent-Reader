@@ -4,6 +4,9 @@ import reader.windows.ai.Evidence
 import reader.windows.local.Block
 import reader.windows.local.Document
 import reader.windows.local.Note
+import java.awt.image.BufferedImage
+import java.nio.file.Files
+import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -13,6 +16,41 @@ import javax.swing.text.StyleConstants
 
 class ReadingPageTest {
     private val markdown = Document("doc", "notes.md", "v1", "READY", null)
+
+    @Test fun rendersOnlyBoundedLocalRelativeImages() {
+        val root = Files.createTempDirectory("markdown-images")
+        val outside = Files.createTempFile("outside-image", ".png")
+        try {
+            Files.createDirectories(root.resolve("assets"))
+            val image = root.resolve("assets").resolve("sample.png")
+            ImageIO.write(BufferedImage(2, 3, BufferedImage.TYPE_INT_ARGB), "png", image.toFile())
+            ImageIO.write(BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB), "png", outside.toFile())
+            val source = "Before ![picture](assets\\sample.png) after ![blocked](https://example.org/a.png)"
+            val page = renderReadingPage(markdown, listOf(Block(0, null, null, source)), null, markdownBaseDir = root)
+            val index = page.content.text.indexOf('\uFFFC')
+            assertTrue(index >= 0)
+            assertEquals(2, StyleConstants.getIcon(page.styled.getCharacterElement(index).attributes).iconWidth)
+            assertTrue("blocked" in page.content.text)
+            assertFalse("https://" in page.content.text)
+            assertNull(loadMarkdownImage(root, "../${outside.fileName}"))
+            assertNull(loadMarkdownImage(root, outside.toString()))
+            assertNull(loadMarkdownImage(root, "C:\\outside.png"))
+            assertNull(loadMarkdownImage(root, "//server/share.png"))
+            assertNull(loadMarkdownImage(root, "https://example.org/a.png"))
+            assertNull(loadMarkdownImage(root, "assets/missing.png"))
+            assertNull(loadMarkdownImage(null, "assets/sample.png"))
+            assertEquals("Before picture\n\n", renderReadingPage(markdown,
+                listOf(Block(0, null, null, "Before ![picture](assets/sample.png)")), null).content.text)
+            assertEquals("![literal](assets/sample.png)", renderReadingPage(markdown,
+                listOf(Block(0, null, null, "```\n![literal](assets/sample.png)\n```")), null,
+                markdownBaseDir = root).content.text.trimEnd())
+        } finally {
+            Files.deleteIfExists(root.resolve("assets/sample.png"))
+            Files.deleteIfExists(root.resolve("assets"))
+            Files.deleteIfExists(root)
+            Files.deleteIfExists(outside)
+        }
+    }
 
     @Test fun readerLabelsSeparateScansAwaitingOcrFromReadableDocuments() {
         val scan = markdown.copy(title = "scan.pdf", degradation = "OCR_REQUIRED")

@@ -24,6 +24,24 @@ import javax.swing.border.EmptyBorder
 internal enum class AnnotationAction { LOCATE, EDIT, DELETE }
 internal data class AnnotationRequest(val note: Note, val action: AnnotationAction)
 
+internal fun confirmDeleteAnnotation(owner: JFrame): Boolean {
+    val dialog = annotationDialog(owner, "删除批注")
+    var confirmed = false
+    val cancel = annotationButton("取消") { dialog.dispose() }
+    val delete = annotationButton("确认删除", primary = true) {
+        confirmed = true
+        dialog.dispose()
+    }
+    dialog.contentPane.add(JLabel("这条本地批注将被永久删除。原文不会改变。").apply {
+        font = ReaderPalette.interfaceFont
+        foreground = ReaderPalette.muted
+    }, BorderLayout.CENTER)
+    dialog.contentPane.add(annotationActions(cancel, delete), BorderLayout.SOUTH)
+    dialog.rootPane.defaultButton = cancel
+    dialog.showCentered(owner, Dimension(420, 175), cancel)
+    return confirmed
+}
+
 internal fun editAnnotationDialog(owner: JFrame, quote: String?, existing: String? = null): String? {
     val title = if (existing == null) "添加批注" else "编辑批注"
     val dialog = annotationDialog(owner, title)

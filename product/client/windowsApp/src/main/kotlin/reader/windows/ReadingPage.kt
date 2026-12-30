@@ -6,6 +6,13 @@ import reader.windows.local.Document
 import reader.windows.local.Note
 import reader.windows.local.Position
 import java.awt.Color
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
+import java.io.ByteArrayInputStream
+import java.nio.file.Files
+import java.nio.file.Path
+import javax.imageio.ImageIO
+import javax.swing.ImageIcon
 import javax.swing.text.DefaultStyledDocument
 import javax.swing.text.SimpleAttributeSet
 import javax.swing.text.StyleConstants
@@ -48,10 +55,48 @@ internal class ReadingPage(val content: ReaderContent, val styled: DefaultStyled
 }
 
 private val annotationRangeMarker = Regex("\nRange: ([0-9]+)–([0-9]+)\n\n")
+private val markdownImage = Regex("^!\\[([^\\n]*?)]\\(([^)\\n]+)\\)")
+
+internal fun loadMarkdownImage(baseDirectory: Path?, target: String): ImageIcon? {
+    if (baseDirectory == null || target.isBlank() || target.any { it == ':' || it == '?' || it == '#' || Character.isISOControl(it) }) return null
+    return try {
+        val relative = Path.of(target.replace('\\', '/'))
+        if (relative.isAbsolute || relative.nameCount == 0 || relative.any { it.toString() in setOf(".", "..") }) return null
+        val root = baseDirectory.toRealPath()
+        val image = root.resolve(relative).toRealPath()
+        if (!image.startsWith(root) || !Files.isRegularFile(image) || Files.size(image) > 8L * 1024 * 1024) return null
+        val bytes = Files.readAllBytes(image)
+        if (bytes.size > 8 * 1024 * 1024) return null
+        val decoded = ImageIO.createImageInputStream(ByteArrayInputStream(bytes)).use { stream ->
+            if (stream == null) return null
+            val readers = ImageIO.getImageReaders(stream)
+            if (!readers.hasNext()) return null
+            val reader = readers.next()
+            try {
+                reader.input = stream
+                val width = reader.getWidth(0)
+                val height = reader.getHeight(0)
+                if (width !in 1..4096 || height !in 1..4096 || width.toLong() * height > 4_000_000) return null
+                reader.read(0)
+            } finally { reader.dispose() }
+        }
+        val scale = minOf(1.0, 640.0 / decoded.width, 420.0 / decoded.height)
+        if (scale == 1.0) return ImageIcon(decoded)
+        val scaled = BufferedImage((decoded.width * scale).toInt().coerceAtLeast(1),
+            (decoded.height * scale).toInt().coerceAtLeast(1), BufferedImage.TYPE_INT_ARGB)
+        val graphics = scaled.createGraphics()
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+            graphics.drawImage(decoded, 0, 0, scaled.width, scaled.height, null)
+        } finally { graphics.dispose() }
+        ImageIcon(scaled)
+    } catch (_: Exception) { null }
+}
 
 internal fun renderReadingPage(document: Document, blocks: List<Block>, position: Position?,
                                ink: Color = Color(0x302E29), accent: Color = Color(0x245E55),
-                               muted: Color = Color(0x5B594F), paper: Color = Color(0xFFFDF8)): ReadingPage {
+                               muted: Color = Color(0x5B594F), paper: Color = Color(0xFFFDF8),
+                               markdownBaseDir: Path? = null): ReadingPage {
     val styled = DefaultStyledDocument()
     val anchors = mutableListOf<BlockAnchor>()
     val sourceOffsets = mutableMapOf<Int, List<Int>>()
@@ -104,11 +149,23 @@ internal fun renderReadingPage(document: Document, blocks: List<Block>, position
                     var index = marker
                     while (index < line.length) {
                         val remaining = line.substring(index)
+                        val image = if (!inFence) markdownImage.find(remaining) else null
                         val url = if (!inFence) Regex("^\\[([^]\\n]+)]\\([^)]*\\)").find(remaining) else null
                         val delimiter = if (!inFence) listOf("**", "__", "*", "_", "`").firstOrNull {
                             remaining.startsWith(it) && remaining.indexOf(it, it.length) > it.length
                         } else null
-                        if (url != null) {
+                        if (image != null) {
+                            val alt = image.groupValues[1]
+                            val icon = loadMarkdownImage(markdownBaseDir, image.groupValues[2])
+                            if (icon != null) {
+                                append("\uFFFC", styledLike(lineStyle) { StyleConstants.setIcon(it, icon) })
+                            } else {
+                                val at = styled.length
+                                append(alt, lineStyle)
+                                alt.indices.forEach { source[cursor + index + 2 + it] = at + it }
+                            }
+                            index += image.value.length
+                        } else if (url != null) {
                             val label = url.groupValues[1]
                             val at = styled.length
                             append(label, link)
@@ -127,7 +184,7 @@ internal fun renderReadingPage(document: Document, blocks: List<Block>, position
                             value.indices.forEach { source[cursor + index + delimiter.length + it] = at + it }
                             index = end + delimiter.length
                         } else {
-                            val next = line.indexOfAny(charArrayOf('[', '*', '_', '`'), index + 1)
+                            val next = line.indexOfAny(charArrayOf('!', '[', '*', '_', '`'), index + 1)
                                 .let { if (it < 0) line.length else it }
                             val at = styled.length
                             append(line.substring(index, next), lineStyle)

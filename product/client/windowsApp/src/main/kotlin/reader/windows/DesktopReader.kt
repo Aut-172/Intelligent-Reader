@@ -15,6 +15,7 @@ import reader.windows.semantic.SemanticSearch
 import reader.windows.sync.NoteSyncInbox
 import reader.windows.sync.configuredSyncRemote
 import java.awt.BorderLayout
+import java.awt.CardLayout
 import java.awt.Color
 import java.awt.Dimension
 import java.awt.FlowLayout
@@ -41,8 +42,10 @@ import javax.swing.ImageIcon
 import javax.swing.JLabel
 import javax.swing.JLayeredPane
 import javax.swing.JList
+import javax.swing.JMenuItem
 import javax.swing.JOptionPane
 import javax.swing.JPanel
+import javax.swing.JPopupMenu
 import javax.swing.JScrollPane
 import javax.swing.JSplitPane
 import javax.swing.JTextArea
@@ -78,18 +81,36 @@ internal fun openDesktopReader(mode: DesktopLaunchMode = DesktopLaunchMode.LIBRA
 }
 
 private class DesktopReader(private val database: Path, private val offlineDemo: Boolean) {
-    private val window = JFrame(if (offlineDemo) "Intelligent Reader — Offline demo" else "Intelligent Reader — Local workspace")
+    private val window = JFrame(if (offlineDemo) "智能阅读器 — 离线演示" else "智能阅读器 — 本地工作区")
     private val list = JList<String>().apply { selectionMode = ListSelectionModel.SINGLE_SELECTION }
     private val content = JTextPane().apply { isEditable = false }
     private val annotationButton = JButton("添加批注")
     private val annotationTimer = Timer(150) { updateAnnotationAction() }.apply { isRepeats = false }
     private val annotationPainter = DefaultHighlighter.DefaultHighlightPainter(Color(0xF4E6BB))
-    private val status = JLabel("Opening local library…")
-    private val readingTitle = JLabel("阅读 · Reader")
-    private val readingHint = JLabel("选择书架中的文档，开始阅读")
+    private val status = JLabel("正在打开本地书架…")
     private val shelfCount = JLabel("本地书籍")
     private val query = JTextField(18)
-    private val searchAll = JCheckBox("All documents")
+    private val searchAll = JCheckBox("跨文档")
+    private val searchCounter = JLabel("0/0 结果")
+    private val previousHit = JButton("↑")
+    private val nextHit = JButton("↓")
+    private var searchHits = emptyList<SearchHit>()
+    private var searchIndex = -1
+    private var activeSearch: String? = null
+    private val readerCards = JPanel(CardLayout())
+    private val originalImage = JLabel().apply { horizontalAlignment = JLabel.CENTER }
+    private val originalTitle = JLabel()
+    private val pdfControls = JPanel(FlowLayout(FlowLayout.LEADING, 8, 4))
+    private val pageControls = JPanel(FlowLayout(FlowLayout.LEADING, 6, 0))
+    private var originalMode = false
+    private var originalPage = 1
+    private val markdownSources = mutableMapOf<Pair<String, String>, Path>()
+    private val chatPanel = JPanel(BorderLayout(0, 10))
+    private val chatHistory = JTextArea()
+    private val chatSources = JPanel(FlowLayout(FlowLayout.LEADING, 6, 2))
+    private val chatEvidence = JTextField()
+    private val chatQuestion = JTextField()
+    private val chatAcross = JCheckBox("跨文档选取证据")
     private val buttons = mutableListOf<JButton>()
     private var documents = emptyList<Document>()
     private var loading = false
@@ -109,8 +130,11 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
     private var ocrSettings: Map<String, String>? = null
 
     fun show() {
+        mapOf("yes" to "是", "no" to "否", "ok" to "确定", "cancel" to "取消").forEach { (key, label) ->
+            javax.swing.UIManager.put("OptionPane.${key}ButtonText", label)
+        }
         val bar = JPanel(BorderLayout()).apply { background = ReaderPalette.paper }
-        val heading = JLabel("智能阅读器  /  Intelligent Reader").apply {
+        val heading = JLabel("智能阅读器").apply {
             font = ReaderPalette.interfaceFont.deriveFont(Font.BOLD, 19f)
             foreground = ReaderPalette.ink
             border = EmptyBorder(15, 24, 9, 24)
@@ -118,10 +142,6 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         val navigation = JPanel(FlowLayout(FlowLayout.LEADING, 9, 7)).apply {
             background = ReaderPalette.paper
             border = EmptyBorder(0, 16, 3, 16)
-        }
-        val actions = JPanel(FlowLayout(FlowLayout.LEADING, 8, 6)).apply {
-            background = ReaderPalette.paper
-            border = EmptyBorder(0, 16, 0, 16)
         }
         val searchRow = JPanel(FlowLayout(FlowLayout.LEADING, 9, 7)).apply {
             background = ReaderPalette.paper
@@ -134,34 +154,41 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             add(navigation)
             add(searchRow)
         }, BorderLayout.CENTER)
-        bar.add(JScrollPane(actions, JScrollPane.VERTICAL_SCROLLBAR_NEVER,
-            JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED).apply {
-            styleReaderScrollPane(this)
-            border = BorderFactory.createMatteBorder(1, 0, 1, 0, ReaderPalette.line)
-            preferredSize = Dimension(0, 59)
-            horizontalScrollBar.unitIncrement = 24
-        }, BorderLayout.SOUTH)
-        fun button(label: String, panel: JPanel = navigation, action: () -> Unit): JButton {
-            val control = JButton(label).apply { styleButton(this, label == "Search") }
+        fun button(label: String, panel: JPanel, action: () -> Unit): JButton {
+            val control = JButton(label).apply { styleButton(this, label == "查找") }
             control.addActionListener { action() }
             buttons += control
             panel.add(control)
             return control
         }
-        button("Import") { chooseImport() }
+        fun menu(label: String): JPopupMenu {
+            val popup = JPopupMenu().apply { background = ReaderPalette.paper }
+            button("$label ▾", navigation) { }.apply {
+                addActionListener { popup.show(this, 0, height) }
+            }
+            return popup
+        }
+        fun item(menu: JPopupMenu, label: String, action: () -> Unit) {
+            menu.add(JMenuItem(label).apply {
+                font = ReaderPalette.interfaceFont
+                addActionListener { if (!loading) action() }
+            })
+        }
+        val fileMenu = menu("文件")
+        val readingMenu = menu("阅读")
+        val notesMenu = menu("批注")
+        item(fileMenu, "导入文件…") { chooseImport() }
         if (offlineDemo && demoReadingSamples(System.getProperty("jpackage.app-path")).isNotEmpty()) {
-            button("载入语义演示样例") { importDemoReadingSamples() }
+            item(fileMenu, "载入语义演示样例") { importDemoReadingSamples() }
         }
         if (offlineDemo && demoScanSample(System.getProperty("jpackage.app-path")) != null) {
-            button("载入扫描演示样例") { importDemoScanSample() }
+            item(fileMenu, "载入扫描演示样例") { importDemoScanSample() }
         }
-        button("Refresh") { refresh() }
-        button("Read document") { selected()?.let(::read) }
-        button("重试解析 / OCR", actions) { retryParsing() }
-        button("Outline", actions) { showOutline() }
-        button("Preview PDF page", actions) { previewPdfPage() }
-        button("扫描识别设置", actions) { configureOcr() }
-        searchRow.add(JLabel("搜索 · Search").apply {
+        item(fileMenu, "刷新书架") { refresh() }
+        item(fileMenu, "重试解析或扫描识别") { retryParsing() }
+        item(fileMenu, "扫描识别设置") { configureOcr() }
+        item(readingMenu, "查看目录") { showOutline() }
+        searchRow.add(JLabel("搜索").apply {
             font = ReaderPalette.interfaceFont
             foreground = ReaderPalette.muted
             labelFor = query
@@ -172,7 +199,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             foreground = ReaderPalette.ink
             border = BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(ReaderPalette.line),
                 EmptyBorder(7, 10, 7, 10))
-            accessibleContext.accessibleDescription = "Search phrase for selected or all documents"
+            accessibleContext.accessibleDescription = "输入当前文档或跨文档的搜索词"
         }
         searchRow.add(query)
         searchAll.apply {
@@ -182,48 +209,57 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             styleReaderCheckBox(this)
         }
         searchRow.add(searchAll)
-        button("Search", searchRow) {
-            val phrase = query.text
-            val scope = if (searchAll.isSelected) null else selected()?.id
+        val find = button("查找", searchRow) {
+            val phrase = query.text.trim()
+            val scope = if (searchAll.isSelected) null else selected()?.id ?: return@button
+            if (phrase.isEmpty()) return@button
             load { library -> library.search(phrase, scope) }.then { hits ->
                 showSearchResults(hits, phrase)
             }
         }
         button("语义检索", searchRow) { searchSemantically() }
-        query.addActionListener { buttons.firstOrNull { it.text == "Search" }?.doClick() }
-        savePositionButton = JButton("Save position").also { control ->
+        query.addActionListener { find.doClick() }
+        searchRow.add(searchCounter.apply { font = ReaderPalette.interfaceFont })
+        listOf(previousHit to -1, nextHit to 1).forEach { (control, step) ->
+            styleButton(control)
+            control.toolTipText = if (step < 0) "上一个结果" else "下一个结果"
+            control.addActionListener { openSearchHit(searchIndex + step) }
+            searchRow.add(control)
+        }
+        query.document.addDocumentListener(object : javax.swing.event.DocumentListener {
+            override fun insertUpdate(event: javax.swing.event.DocumentEvent) = resetSearch()
+            override fun removeUpdate(event: javax.swing.event.DocumentEvent) = resetSearch()
+            override fun changedUpdate(event: javax.swing.event.DocumentEvent) = resetSearch()
+        })
+        searchAll.addActionListener { resetSearch() }
+        savePositionButton = JButton("保存阅读位置").also { control ->
             styleButton(control)
             buttons += control
-            actions.add(control)
+            item(readingMenu, control.text) { control.doClick() }
             control.addActionListener {
                 val document = displayedDocument ?: return@addActionListener
                 val ordinal = displayedContent?.ordinalAt(content.caretPosition) ?: run {
-                    status.text = "Click the reading text before saving a position."
+                    status.text = "请先在阅读区点击要保存的位置。"
                     return@addActionListener
                 }
                 load { library -> library.savePosition(document.id, document.version, ordinal) }.then {
                     if (selected() == document && displayedDocument == document) {
                         displayedContent = displayedContent?.copy(position = Position(document.version, ordinal, false))
-                        status.text = "Reading position saved."
+                        status.text = "已保存阅读位置。"
                     }
                 }
             }
         }
-        resumeButton = JButton("Resume").also { control ->
+        resumeButton = JButton("返回已保存的位置").also { control ->
             styleButton(control)
             buttons += control
-            actions.add(control)
+            item(readingMenu, control.text) { control.doClick() }
             control.addActionListener {
                 displayedContent?.resumeOffset(displayedDocument?.version)?.let { content.caretPosition = it }
             }
         }
-        val decreaseText = button("A−", actions) { changeReadingSize(-1) }
-        val increaseText = button("A+", actions) { changeReadingSize(1) }
-        listOf(decreaseText to "Decrease reading text size", increaseText to "Increase reading text size")
-            .forEach { (control, name) ->
-                control.accessibleContext.accessibleName = name
-                control.toolTipText = name
-            }
+        item(readingMenu, "缩小字号") { changeReadingSize(-1) }
+        item(readingMenu, "放大字号") { changeReadingSize(1) }
         annotationButton.apply {
             styleButton(this, true)
             isVisible = false
@@ -244,7 +280,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         content.actionMap.put("annotate-selection", object : javax.swing.AbstractAction() {
             override fun actionPerformed(event: java.awt.event.ActionEvent) { addAnnotation() }
         })
-        button("批注") { showAnnotations() }
+        item(notesMenu, "查看本文批注") { showAnnotations() }
         content.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(event: MouseEvent) {
                 if (!SwingUtilities.isLeftMouseButton(event) || event.clickCount != 1 ||
@@ -262,27 +298,33 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         })
         if (!offlineDemo) {
             if (System.getenv("READER_ALLOW_SYNC") == "true") {
-                button("Note inbox (lab)", actions) { showNoteInbox() }
-            }
-            button("Demo ask", actions) { selected()?.let(::askDemo) }
-            cancelDemoButton = JButton("Cancel demo query").also { control ->
-                styleButton(control)
-                control.isEnabled = false
-                control.addActionListener { cancelDemoQuery() }
-                actions.add(control)
+                item(notesMenu, "批注同步收件箱（实验）") { showNoteInbox() }
             }
         }
-        button("Replace version", actions) { selected()?.let(::chooseImport) }
-        button("Export notes", actions) exportNotes@{
+        button("智能问答", navigation) {
+            chatPanel.isVisible = !chatPanel.isVisible
+            if (chatPanel.isVisible) {
+                if (chatEvidence.text.isBlank()) chatEvidence.text = query.text
+                chatAcross.isSelected = searchAll.isSelected
+                chatQuestion.requestFocusInWindow()
+            }
+        }
+        cancelDemoButton = JButton("取消问答").also { control ->
+            styleButton(control)
+            control.isEnabled = false
+            control.addActionListener { cancelDemoQuery() }
+        }
+        item(fileMenu, "替换文档版本…") { selected()?.let(::chooseImport) }
+        item(notesMenu, "导出批注…") exportNotes@{
             val document = selected() ?: return@exportNotes
             val picker = JFileChooser().apply {
-                dialogTitle = "Export notes for ${document.title}"
+                dialogTitle = "导出批注：${document.title}"
                 selectedFile = java.io.File("reading-notes.md")
             }
             if (picker.showSaveDialog(window) == JFileChooser.APPROVE_OPTION) {
                 val destination = picker.selectedFile.toPath()
                 load { library -> exportNotes(library.notes(document.id), destination) }.then {
-                    status.text = "Exported notes to $destination"
+                    status.text = "已导出批注：$destination"
                 }
             }
         }
@@ -297,18 +339,19 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                                                           selected: Boolean, focus: Boolean): java.awt.Component {
                     super.getListCellRendererComponent(source, value, index, selected, focus)
                     text = "<html><b>${escapeHtml(documents.getOrNull(index)?.title ?: value.toString())}</b><br>" +
-                        "<span style='font-size:11px'>${escapeHtml(documents.getOrNull(index)?.status ?: "")}</span></html>"
+                        "<span style='font-size:11px'>${documents.getOrNull(index)?.let { documentStatusLabel(it) }.orEmpty()}</span></html>"
                     background = if (selected) ReaderPalette.greenTint else ReaderPalette.paper
                     foreground = if (selected) ReaderPalette.green else ReaderPalette.ink
                     border = EmptyBorder(8, 12, 8, 8)
                     return this
                 }
             }
-            accessibleContext.accessibleName = "Local document shelf"
+            accessibleContext.accessibleName = "本地书架"
         }
         list.addListSelectionListener { event ->
             if (!event.valueIsAdjusting && !selectingSearchHit) {
-                clearReader("Select a document to read.")
+                if (!searchAll.isSelected) resetSearch()
+                clearReader("请选择书架中的文档。")
                 if (!loading) selected()?.let(::read)
             }
         }
@@ -339,24 +382,17 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         val page = JPanel(BorderLayout()).apply {
             background = ReaderPalette.paper
             border = BorderFactory.createLineBorder(ReaderPalette.line)
-            add(JPanel(BorderLayout()).apply {
-                background = ReaderPalette.paper
-                add(JPanel().apply {
-                layout = BoxLayout(this, BoxLayout.Y_AXIS)
-                background = ReaderPalette.paper
-                border = EmptyBorder(25, 34, 15, 34)
-                add(readingTitle.apply {
-                    font = ReaderPalette.interfaceFont.deriveFont(Font.BOLD, 20f)
-                    foreground = ReaderPalette.ink
-                    alignmentX = 0f
-                })
-                add(readingHint.apply {
-                    font = ReaderPalette.interfaceFont.deriveFont(12f)
-                    foreground = ReaderPalette.muted
-                    alignmentX = 0f
-                })
-                }, BorderLayout.CENTER)
-            }, BorderLayout.NORTH)
+            pdfControls.background = ReaderPalette.paper
+            pdfControls.isVisible = false
+            pdfControls.border = EmptyBorder(3, 12, 3, 12)
+            button("文本模式", pdfControls) { showTextMode() }
+            button("原页模式", pdfControls) { previewPdfPage() }
+            pageControls.background = ReaderPalette.paper
+            button("上一页", pageControls) { displayedDocument?.let { previewPdfPage(it, originalPage - 1) } }
+            button("下一页", pageControls) { displayedDocument?.let { previewPdfPage(it, originalPage + 1) } }
+            pageControls.add(originalTitle.apply { font = ReaderPalette.interfaceFont })
+            pdfControls.add(pageControls)
+            add(pdfControls, BorderLayout.NORTH)
             content.apply {
                 font = ReaderPalette.readingFont
                 foreground = ReaderPalette.ink
@@ -365,16 +401,23 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                 selectionColor = ReaderPalette.greenTint
                 selectedTextColor = ReaderPalette.ink
                 margin = Insets(16, 34, 34, 34)
-                accessibleContext.accessibleName = "Document reading text"
+                accessibleContext.accessibleName = "文档正文"
                 editorKit = javax.swing.text.StyledEditorKit()
             }
-            add(JScrollPane(content).apply {
+            readerCards.add(JScrollPane(content).apply {
                 styleReaderScrollPane(this)
                 border = null
                 viewport.background = ReaderPalette.paper
                 viewport.addChangeListener { if (annotationButton.isVisible) updateAnnotationAction() }
                 verticalScrollBar.unitIncrement = 22
-            }, BorderLayout.CENTER)
+            }, "text")
+            readerCards.add(JScrollPane(originalImage).apply {
+                styleReaderScrollPane(this)
+                border = null
+                viewport.background = ReaderPalette.paper
+                verticalScrollBar.unitIncrement = 22
+            }, "original")
+            add(readerCards, BorderLayout.CENTER)
         }
         val readingArea = JPanel(BorderLayout()).apply {
             background = ReaderPalette.background
@@ -387,11 +430,16 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                 }
             })
         }
-        window.contentPane.add(JSplitPane(JSplitPane.HORIZONTAL_SPLIT, shelf, readingArea).apply {
+        val workspace = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, shelf, readingArea).apply {
             border = null
             dividerSize = 5
             dividerLocation = 245
             resizeWeight = 0.0
+        }
+        configureChatPanel()
+        window.contentPane.add(JPanel(BorderLayout()).apply {
+            add(workspace, BorderLayout.CENTER)
+            add(chatPanel, BorderLayout.EAST)
         }, BorderLayout.CENTER)
         status.apply {
             font = ReaderPalette.interfaceFont.deriveFont(12f)
@@ -399,7 +447,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             background = ReaderPalette.paper
             isOpaque = true
             border = EmptyBorder(8, 24, 8, 24)
-            accessibleContext.accessibleName = "Local workspace status"
+            accessibleContext.accessibleName = "本地工作区状态"
         }
         window.contentPane.add(status, BorderLayout.SOUTH)
         window.minimumSize = Dimension(840, 550)
@@ -410,6 +458,73 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
     }
 
     private fun selected() = documents.getOrNull(list.selectedIndex)
+
+    private fun configureChatPanel() {
+        chatPanel.background = ReaderPalette.paper
+        chatPanel.border = BorderFactory.createMatteBorder(0, 1, 0, 0, ReaderPalette.line)
+        chatPanel.preferredSize = Dimension(315, 0)
+        chatPanel.isVisible = false
+        chatHistory.isEditable = false
+        chatHistory.lineWrap = true
+        chatHistory.wrapStyleWord = true
+        chatHistory.font = ReaderPalette.interfaceFont
+        chatHistory.background = ReaderPalette.background
+        chatHistory.foreground = ReaderPalette.ink
+        chatHistory.border = EmptyBorder(10, 10, 10, 10)
+        chatPanel.add(JLabel("AI 问答（仅发送已确认证据）").apply {
+            font = ReaderPalette.interfaceFont.deriveFont(Font.BOLD, 16f)
+            border = EmptyBorder(14, 14, 6, 14)
+        }, BorderLayout.NORTH)
+        chatPanel.add(JScrollPane(chatHistory).apply { styleReaderScrollPane(this) }, BorderLayout.CENTER)
+        val form = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            background = ReaderPalette.paper
+            border = EmptyBorder(8, 12, 12, 12)
+            add(JLabel("先用本地检索选取证据："))
+            add(chatEvidence)
+            add(chatAcross)
+            add(JLabel("问题："))
+            add(chatQuestion)
+            val ask = JButton("发送问题").apply { styleButton(this, true) }
+            ask.addActionListener { submitChatQuestion() }
+            add(ask)
+            add(cancelDemoButton)
+            add(chatSources)
+        }
+        listOf(chatEvidence, chatQuestion).forEach { field ->
+            field.font = ReaderPalette.interfaceFont
+            field.background = ReaderPalette.background
+            field.border = BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(ReaderPalette.line),
+                EmptyBorder(7, 8, 7, 8))
+        }
+        chatAcross.font = ReaderPalette.interfaceFont
+        chatAcross.background = ReaderPalette.paper
+        styleReaderCheckBox(chatAcross)
+        chatPanel.add(form, BorderLayout.SOUTH)
+    }
+
+    private fun submitChatQuestion() {
+        if (loading) return
+        val question = chatQuestion.text.trim()
+        val phrase = chatEvidence.text.trim()
+        if (phrase.isBlank() || question.isBlank()) {
+            chatHistory.append("\n请先填写证据检索词和问题。\n")
+            return
+        }
+        if (offlineDemo) {
+            chatHistory.append("\n离线演示模式不连接问答网关。\n")
+            return
+        }
+        val document = selected() ?: run {
+            chatHistory.append("\n请先选择书架中的文档。\n")
+            return
+        }
+        if (System.getenv("READER_ALLOW_DEMO_AI") != "true") {
+            chatHistory.append("\n问答未启用：请由演示环境显式开启问答开关。\n")
+            return
+        }
+        askDemoWithInputs(document, phrase, question, chatAcross.isSelected)
+    }
 
     private fun updateAnnotationAction() {
         annotationButton.isVisible = false
@@ -435,7 +550,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         val selection = displayedPage?.selection(content.selectionStart, content.selectionEnd) ?: return
         val note = editAnnotationDialog(window, selection.quote) ?: return
         val saved = annotationText(selection, note)
-        if (saved.length > 8_000) { status.text = "Annotation is too long."; return }
+        if (saved.length > 8_000) { status.text = "批注过长。"; return }
         load { library -> library.saveNote(document.id, document.version, selection.ordinal, saved) }
             .then { note -> if (selected() == document) read(document, selection.ordinal, note = note) }
     }
@@ -467,48 +582,56 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         .replace(">", "&gt;").replace("\"", "&quot;")
 
     private fun previewPdfPage() {
-        val document = selected() ?: return
-        val currentPage = displayedContent?.takeIf { displayedDocument == document }
-            ?.let { it.pageAt(content.caretPosition) }
-        val page = JOptionPane.showInputDialog(window, "PDF page number (1–500):", currentPage ?: 1)
-            ?.toString()?.toIntOrNull() ?: return
-        previewPdfPage(document, page)
+        val document = displayedDocument ?: return
+        val currentPage = if (originalMode) originalPage else displayedContent?.pageAt(content.caretPosition) ?: 1
+        previewPdfPage(document, currentPage)
     }
 
     private fun previewPdfPage(document: Document, page: Int) {
         if (page !in 1..500) {
-            status.text = "PDF_PAGE_OUT_OF_RANGE"
+            status.text = "无法打开该页。"
             return
         }
-        load { library -> library.pdfPage(document.id, document.version, page) }.then { image ->
-            try {
-                if (selected() == document && window.isDisplayable) {
-                    val label = JLabel(ImageIcon(image))
-                    val panel = JPanel(BorderLayout()).apply {
-                        add(JLabel("Original local PDF · page $page · page only; no coordinate highlight"), BorderLayout.NORTH)
-                        add(JScrollPane(label).apply { styleReaderScrollPane(this); preferredSize = Dimension(850, 650) },
-                            BorderLayout.CENTER)
-                    }
-                    try {
-                        JOptionPane.showMessageDialog(window, panel, "PDF page preview", JOptionPane.PLAIN_MESSAGE)
-                    } finally {
-                        label.icon = null
-                    }
-                }
-            } finally {
+        load { library -> library.pdfPage(document.id, document.version, page) }.then(onFailure = {
+            status.text = "无法打开第 $page 页，请确认页码有效。"
+        }) { image ->
+            if (displayedDocument != document || !window.isDisplayable) {
                 image.flush()
+            } else {
+                releaseOriginal()
+                originalImage.icon = ImageIcon(image)
+                (originalImage.parent as? javax.swing.JViewport)?.viewPosition = java.awt.Point()
+                originalPage = page
+                originalMode = true
+                originalTitle.text = "第 $page 页"
+                pageControls.isVisible = true
+                annotationButton.isVisible = false
+                (readerCards.layout as CardLayout).show(readerCards, "original")
+                status.text = "本地 PDF 原页；请切换到文本模式选字和批注。"
             }
         }
     }
 
+    private fun releaseOriginal() {
+        (originalImage.icon as? ImageIcon)?.image?.flush()
+        originalImage.icon = null
+    }
+
+    private fun showTextMode() {
+        originalMode = false
+        pageControls.isVisible = false
+        releaseOriginal()
+        (readerCards.layout as CardLayout).show(readerCards, "text")
+    }
+
     private fun retryParsing() {
         val document = displayedDocument?.takeIf { it == selected() } ?: run {
-            status.text = "Open a document to check whether it can be retried."
+            status.text = "请先打开要重试解析的文档。"
             return
         }
         if (displayedContent?.anchors?.isNotEmpty() != false ||
             (document.status != "FAILED" && document.degradation != "OCR_REQUIRED")) {
-            status.text = "Retry is available only for failed or OCR-required documents with no indexed text."
+            status.text = "仅可重试解析失败或待扫描识别的文档。"
             return
         }
         val needsOcr = document.degradation == "OCR_REQUIRED"
@@ -528,124 +651,91 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         val document = displayedDocument?.takeIf { it == selected() }
         val outline = displayedContent?.outline
         if (document == null || outline == null) {
-            status.text = "Open a document to view its outline."
+            status.text = "请先打开文档。"
             return
         }
         if (outline.entries.isEmpty()) {
-            status.text = "No Markdown sections or indexed PDF pages in this document."
+            status.text = "此文档没有可用的章节或已索引的页面。"
             return
         }
         val choices = outline.entries.map { it.copy(label = it.label.replace(Regex(" · block [0-9]+$"), "")) }.toTypedArray()
-        val prompt = if (outline.truncated) "Select an entry (first ${choices.size} shown):" else "Select an entry to open its text:"
-        val choice = JOptionPane.showInputDialog(window, prompt, "Document outline", JOptionPane.PLAIN_MESSAGE,
+        val prompt = if (outline.truncated) "请选择目录条目（仅显示前 ${choices.size} 条）：" else "请选择要打开的目录条目："
+        val choice = JOptionPane.showInputDialog(window, prompt, "文档目录", JOptionPane.PLAIN_MESSAGE,
             null, choices, choices.first()) as? OutlineEntry ?: return
         if (selected() == document) read(document, choice.ordinal)
     }
 
-    private fun askDemo(document: Document) {
+    private fun askDemoWithInputs(document: Document, phrase: String, question: String, allBooks: Boolean) {
         if (loading) return
-        if (System.getenv("READER_ALLOW_DEMO_AI") != "true") {
-            status.text = "Demo AI is disabled."
-            return
-        }
-        val fields = JPanel(GridLayout(0, 1))
-        val phraseInput = JTextField(query.text, 32)
-        val questionInput = JTextField(32)
-        val acrossBooks = JCheckBox("Search across the bookshelf", searchAll.isSelected).apply {
-            font = ReaderPalette.interfaceFont
-            styleReaderCheckBox(this)
-        }
-        fields.add(JLabel("Search phrase for selecting evidence"))
-        fields.add(phraseInput)
-        fields.add(acrossBooks)
-        fields.add(JLabel("Question (demo only)"))
-        fields.add(questionInput)
-        if (JOptionPane.showConfirmDialog(window, fields, "Prepare demo question", JOptionPane.OK_CANCEL_OPTION) !=
-            JOptionPane.OK_OPTION) return
-        val phrase = phraseInput.text.trim()
-        val question = questionInput.text.trim()
-        val allBooks = acrossBooks.isSelected
         if (phrase.length !in 1..200 || question.length !in 1..600) {
-            status.text = "Enter a search phrase (1–200) and a question (1–600)."
+            chatHistory.append("证据检索词最多 200 字，问题最多 600 字。\n")
             return
         }
+        chatHistory.append("\n问题：$question\n正在本地选取证据…\n")
+        chatSources.removeAll()
+        chatSources.revalidate()
+        chatSources.repaint()
         demoQuery = null
         cancelDemoButton.isEnabled = false
         load { library ->
-            var queryId: String? = null
             val titles = library.documents().associate { it.id to it.title }
             val rag = DemoRag(library, demoGateway(loopbackOnly = true))
             val accepted: (String) -> Unit = { id ->
-                    queryId = id
-                    SwingUtilities.invokeLater {
-                        if (window.isDisplayable) {
-                            demoQuery = DemoQueryState(id)
-                            cancelDemoButton.isEnabled = true
-                            status.text = "Demo query accepted: $id"
-                        }
+                SwingUtilities.invokeLater {
+                    if (window.isDisplayable) {
+                        demoQuery = DemoQueryState(id)
+                        cancelDemoButton.isEnabled = true
+                        status.text = "本地演示网关已接收问答。"
                     }
+                }
             }
             val approve: (List<Evidence>) -> Boolean = { excerpts ->
                 var approved = false
-                val preview = excerpts.joinToString("\n\n") { "${titles[it.documentId] ?: "Local source"}:\n${it.text}" }
+                val preview = excerpts.joinToString("\n\n") { "${titles[it.documentId] ?: "本地来源"}：\n${it.text}" }
                 SwingUtilities.invokeAndWait {
                     if (window.isDisplayable) approved = JOptionPane.showConfirmDialog(window,
-                        demoText("Send once to the local mock gateway? Titles shown below stay on this device.\n\nQuestion:\n$question\n\n$preview"),
-                        "Confirm evidence transfer", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE) == JOptionPane.YES_OPTION
+                        demoText("仅将以下问题和证据发送至本机演示网关，不调用外部模型。文档名留在本机。\n\n问题：\n$question\n\n$preview"),
+                        "确认发送证据", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE) == JOptionPane.YES_OPTION
                 }
                 approved
             }
-            val answer = if (allBooks) rag.askAcross(phrase, question, accepted, approve)
-                else rag.ask(document.id, phrase, question, accepted) { it.belongsTo(document) && approve(listOf(it)) }
-            answer to queryId
+            if (allBooks) rag.askAcross(phrase, question, accepted, approve)
+            else rag.ask(document.id, phrase, question, accepted) { it.belongsTo(document) && approve(listOf(it)) }
         }.then(onFailure = { failure ->
             val active = demoQuery
             active?.finish()
             cancelDemoButton.isEnabled = false
-            status.text = when {
-                active?.cancelStatus == "cancelled" || failure.message == "AI_QUERY_CANCELLED" ->
-                    "Demo query cancelled: ${active?.id.orEmpty()}"
-                active?.cancelPending == true -> "Demo query ended; cancel confirmation pending: ${active.id}"
-                active?.cancellationUnconfirmed == true -> "Demo query ended; cancellation unconfirmed: ${active.id}"
-                else -> "Demo query failed: ${failure.message ?: "unknown error"}"
+            val message = when {
+                active?.cancelStatus == "cancelled" || failure.message == "AI_QUERY_CANCELLED" -> "本轮问答已取消。"
+                active?.cancelPending == true || active?.cancellationUnconfirmed == true -> "问答结束，取消状态未确认。"
+                else -> "本地演示问答未完成，请检查网关和访问配置。"
             }
-        }) { (answer, id) ->
+            chatHistory.append("$message\n")
+        }) { answer ->
             demoQuery?.finish()
             cancelDemoButton.isEnabled = false
             if (answer == null) {
-                status.text = "Nothing sent: no matching evidence for this version, or consent not granted."
+                chatHistory.append("没有发送：未找到适用证据，或未确认发送。\n")
             } else if (window.isDisplayable) {
-                val text = buildString {
-                    appendLine(answer.text)
-                    appendLine("\nCitations checked on this device:")
-                    if (answer.citations.isEmpty()) appendLine("No citations returned.")
-                    answer.citations.forEach { citation ->
-                        val anchor = citation.evidence?.let { evidence -> documents.find { it.id == evidence.documentId }?.title }
-                        appendLine("${citation.status}${anchor?.let { " · $it" }.orEmpty()}")
-                    }
-                    appendLine("\nQuery ID: $id")
-                }
-                status.text = "Demo query completed: $id"
+                chatHistory.append("本地演示回答（非真实模型）：\n${answer.text}\n")
                 val sources = answer.citations.mapNotNull { citation ->
                     val evidence = citation.evidence?.takeIf { citation.status == CitationStatus.VERIFIED }
                         ?: return@mapNotNull null
                     val source = documents.find { evidence.belongsTo(it) } ?: return@mapNotNull null
                     CitationChoice(source, evidence)
-                }.toTypedArray()
-                if (sources.isEmpty()) {
-                    JOptionPane.showMessageDialog(window, demoText(text), "Demo answer", JOptionPane.PLAIN_MESSAGE)
-                } else {
-                    val actions = arrayOf("Open source…", "Close")
-                    val choice = JOptionPane.showOptionDialog(window, demoText(text), "Demo answer",
-                        JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, actions, actions[1])
-                    if (choice == 0) {
-                        val source = if (sources.size == 1) sources[0] else JOptionPane.showInputDialog(window,
-                            "Choose a locally verified source", "Open source", JOptionPane.PLAIN_MESSAGE,
-                            null, sources, sources[0]) as? CitationChoice
-                        source?.let(::openCitation)
-                    }
                 }
+                chatHistory.append("本机核验通过 ${sources.size}/${answer.citations.size} 条引用。\n")
+                sources.forEachIndexed { index, source ->
+                    chatSources.add(JButton("引用 ${index + 1}").apply {
+                        styleButton(this)
+                        toolTipText = source.document.title
+                        addActionListener { if (!loading) openCitation(source) }
+                    })
+                }
+                chatSources.revalidate()
+                chatSources.repaint()
             }
+            chatHistory.caretPosition = chatHistory.document.length
         }
     }
 
@@ -670,7 +760,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         val active = demoQuery ?: return
         if (!active.requestCancel()) return
         cancelDemoButton.isEnabled = false
-        status.text = "Requesting cancellation: ${active.id}"
+        status.text = "正在请求取消问答。"
         object : SwingWorker<String, Nothing>() {
             override fun doInBackground(): String = demoGateway(loopbackOnly = true).cancel(active.id)
 
@@ -680,12 +770,12 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                 if (!window.isDisplayable || demoQuery !== active) return
                 result.onSuccess { outcome ->
                     status.text = when (outcome) {
-                        "cancelled" -> "Demo query cancelled: ${active.id}"
-                        "completed" -> "Demo query already completed; cancellation did not take effect: ${active.id}"
-                        else -> "Demo query already failed; cancellation did not take effect: ${active.id}"
+                        "cancelled" -> "问答已取消。"
+                        "completed" -> "问答已经完成，未执行取消。"
+                        else -> "问答已经失败，未执行取消。"
                     }
-                }.onFailure { failure ->
-                    status.text = "Cancellation unconfirmed for ${active.id}: ${failure.cause?.message ?: failure.message}"
+                }.onFailure {
+                    status.text = "未能确认取消状态。"
                 }
                 cancelDemoButton.isEnabled = demoQuery === active && active.canCancel
             }
@@ -722,8 +812,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                     .then { updated -> if (selected() == document) read(document, updated.ordinal, note = updated) }
             }
             AnnotationAction.DELETE -> {
-                if (JOptionPane.showConfirmDialog(window, "永久删除这条本地批注？", "删除批注",
-                        JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION) return
+                if (!confirmDeleteAnnotation(window)) return
                 load { library -> library.deleteNote(document.id, note) }
                     .then { if (selected() == document) read(document, note.ordinal) }
             }
@@ -733,9 +822,8 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
     private fun chooseImport(replace: Document? = null) {
         val path = chooseReaderImport(window, if (replace == null) "导入本地文档" else "替换文档版本") ?: return
         if (replace != null && JOptionPane.showConfirmDialog(window,
-                "Use ${path.fileName} as the current version of ${replace.title}?\n" +
-                    "Notes and reading positions stay linked to their original version.",
-                "Replace document version", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return
+                "将 ${path.fileName} 设为 ${replace.title} 的当前版本？\n批注和阅读位置仍关联原版本。",
+                "替换文档版本", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return
         importDocument(path, replace)
     }
 
@@ -743,8 +831,13 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         load { library ->
             val imported = library.import(path, replace?.id, replace?.version)
             processPending(library)
-            imported.id to library.documents()
-        }.then { (importedId, results) -> showDocuments(results, importedId) }
+            imported to library.documents()
+        }.then { (imported, results) ->
+            if (path.fileName.toString().endsWith(".md", ignoreCase = true)) {
+                path.toAbsolutePath().normalize().parent?.let { markdownSources[imported.id to imported.version] = it }
+            }
+            showDocuments(results, imported.id)
+        }
     }
 
     private fun importDemoScanSample() {
@@ -775,82 +868,55 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
     }
 
     private fun showSearchResults(hits: List<SearchHit>, phrase: String) {
-        if (hits.isEmpty()) {
-            status.text = "No matching text."
+        if (query.text.trim() != phrase) return
+        searchHits = hits
+        activeSearch = phrase
+        searchIndex = -1
+        updateSearchControls()
+        if (hits.isEmpty()) status.text = "没有找到匹配的内容。"
+        else openSearchHit(0)
+    }
+
+    private fun resetSearch() {
+        searchHits = emptyList()
+        activeSearch = null
+        searchIndex = -1
+        updateSearchControls()
+    }
+
+    private fun updateSearchControls() {
+        searchCounter.text = "${searchIndex + 1}/${searchHits.size} 结果"
+        previousHit.isEnabled = !loading && searchIndex > 0
+        nextHit.isEnabled = !loading && searchIndex in 0 until searchHits.lastIndex
+    }
+
+    private fun openSearchHit(resultIndex: Int) {
+        if (loading) return
+        val hit = searchHits.getOrNull(resultIndex) ?: return
+        val bookIndex = documents.indexOfFirst { it.id == hit.documentId && it.version == hit.version }
+        if (bookIndex < 0) {
+            resetSearch()
+            status.text = "文档版本已变化，请刷新书架后重新搜索。"
             return
         }
-        val choices = hits.map { hit ->
-            SearchChoice(hit, documents.firstOrNull { it.id == hit.documentId }?.title ?: "Unlisted document",
-                searchPreview(hit.block.text, phrase))
-        }.toTypedArray()
-        val results = JList(choices).apply {
-            selectionMode = ListSelectionModel.SINGLE_SELECTION
-            selectedIndex = 0
-            font = ReaderPalette.interfaceFont
-            background = ReaderPalette.paper
-            foreground = ReaderPalette.ink
-            selectionBackground = ReaderPalette.greenTint
-            selectionForeground = ReaderPalette.green
-            fixedCellHeight = 54
-            accessibleContext.accessibleName = "Search results in local documents"
-            cellRenderer = object : DefaultListCellRenderer() {
-                override fun getListCellRendererComponent(source: JList<*>?, value: Any?, index: Int,
-                                                          selected: Boolean, focus: Boolean): java.awt.Component {
-                    super.getListCellRendererComponent(source, value, index, selected, focus)
-                    val result = value as SearchChoice
-                    val pageLabel = result.hit.block.page?.let { " · 第 $it 页" }.orEmpty()
-                    text = "<html><b>${escapeHtml(result.title)}$pageLabel</b><br>" +
-                        "${escapeHtml(result.snippet)}</html>"
-                    background = if (selected) ReaderPalette.greenTint else ReaderPalette.paper
-                    foreground = if (selected) ReaderPalette.green else ReaderPalette.ink
-                    border = EmptyBorder(7, 12, 7, 12)
-                    return this
-                }
-            }
-        }
-        val previewOriginal = JCheckBox("同时打开 PDF 原页").apply {
-            styleReaderCheckBox(this)
-            toolTipText = "从本地只读副本预览命中页；不会改写原文件。"
-        }
-        fun updatePreviewOption() {
-            previewOriginal.isEnabled = results.selectedValue?.hit?.block?.page?.let { it in 1..500 } == true
-            if (!previewOriginal.isEnabled) previewOriginal.isSelected = false
-        }
-        updatePreviewOption()
-        results.addListSelectionListener { if (!it.valueIsAdjusting) updatePreviewOption() }
-        val panel = JPanel(BorderLayout(0, 10)).apply {
-            background = ReaderPalette.paper
-            add(JLabel("搜索结果 · Search results (${choices.size})").apply {
-                font = ReaderPalette.interfaceFont.deriveFont(Font.BOLD, 17f)
-                foreground = ReaderPalette.ink
-            }, BorderLayout.NORTH)
-            add(JScrollPane(results).apply { styleReaderScrollPane(this); preferredSize = Dimension(560, 300) }, BorderLayout.CENTER)
-            add(previewOriginal, BorderLayout.SOUTH)
-        }
-        if (JOptionPane.showConfirmDialog(window, panel, "Search results", JOptionPane.OK_CANCEL_OPTION,
-                JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return
-        val choice = results.selectedValue ?: return
-        val hit = choice.hit
-        val index = documents.indexOfFirst { it.id == hit.documentId && it.version == hit.version }
-        if (index < 0) {
-            status.text = "Document changed. Refresh and search again."
-            return
-        }
+        searchIndex = resultIndex
+        updateSearchControls()
         selectingSearchHit = true
         try {
-            list.selectedIndex = index
-            list.ensureIndexIsVisible(index)
+            list.selectedIndex = bookIndex
+            list.ensureIndexIsVisible(bookIndex)
         } finally {
             selectingSearchHit = false
         }
-        val previewPage = hit.block.page?.takeIf { previewOriginal.isSelected && it in 1..500 }
-        read(documents[index], hit.block.ordinal, searchPhrase = phrase, previewPage = previewPage)
+        read(documents[bookIndex], hit.block.ordinal, searchPhrase = activeSearch,
+            previewPage = hit.block.page?.takeIf { originalMode })
     }
 
     private fun read(document: Document, targetOrdinal: Int? = null, evidence: Evidence? = null,
                      searchPhrase: String? = null, note: Note? = null, previewPage: Int? = null) {
-        clearReader("Loading document…")
+        clearReader("正在打开文档…")
         val request = readerRequest
+        val markdownBase = markdownSources[document.id to document.version]
         load { library ->
             fun verifyVersion() {
                 require(library.documents().any { it.id == document.id && it.version == document.version }) {
@@ -864,7 +930,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             verifyVersion()
             if (note != null) library.requireCurrentNote(document.id, document.version, note)
             val page = renderReadingPage(document, blocks, position, ReaderPalette.ink, ReaderPalette.green,
-                ReaderPalette.muted, ReaderPalette.paper)
+                ReaderPalette.muted, ReaderPalette.paper, markdownBaseDir = markdownBase)
             val rendered = page.content
             require(note == null || rendered.offsetAt(note.ordinal) != null) { "NOTE_CHANGED_REFRESH" }
             val excerpt = evidence?.takeIf { it.belongsTo(document) }?.let(page::excerptRange)
@@ -882,9 +948,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                 displayedPage = page
                 displayedNotes = notes
                 displayedHighlights = highlights
-                readingTitle.text = document.title
-                readingHint.text = "${documentStatusLabel(document, rendered.anchors.isNotEmpty())}  ·  本地阅读" +
-                    if (notes.isEmpty()) "" else "  ·  ${notes.size} 条批注"
+                pdfControls.isVisible = document.title.endsWith(".pdf", ignoreCase = true)
                 content.styledDocument = page.styled
                 content.highlighter.removeAllHighlights()
                 highlights.forEach { content.highlighter.addHighlight(it.range.first, it.range.last + 1, annotationPainter) }
@@ -895,19 +959,19 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                     content.requestFocusInWindow()
                 }
                 status.text = when {
-                    selection != null && evidence != null -> "Opened verified excerpt."
+                    selection != null && evidence != null -> "已定位到核验通过的引用。"
                     selection != null && note != null -> "已定位到批注选区。"
-                    selection != null -> "Opened search match."
+                    selection != null -> "已定位到匹配原文。"
                     searchPhrase != null && targetOffset != null ->
-                        "Opened result; match not highlighted (index text normalization)."
-                    targetOffset != null -> "Opened reading location."
-                    targetOrdinal != null -> "Reading location is no longer available."
+                        "已定位到结果段落。"
+                    targetOffset != null -> "已定位到阅读位置。"
+                    targetOrdinal != null -> "此阅读位置已失效。"
                     rendered.position?.let { it.stale || it.version != document.version } == true ->
-                        "Saved reading position belongs to an older version."
-                    rendered.resumeOffset(document.version) != null -> "Select Resume to return to your saved position."
+                        "已保存的阅读位置属于旧版本。"
+                    rendered.resumeOffset(document.version) != null -> "可从「阅读」菜单返回已保存的位置。"
                     document.degradation == "OCR_REQUIRED" && rendered.anchors.isEmpty() ->
-                        "扫描件暂无可读文字。点击「重试解析 / OCR」配置并识别本地副本。"
-                    else -> "Local workspace"
+                        "扫描件暂无可读文字。可从「文件」菜单重试扫描识别，或直接打开原页。"
+                    else -> "本地阅读"
                 }
                 if (previewPage != null && targetOffset != null) previewPdfPage(document, previewPage)
             }
@@ -921,8 +985,8 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         displayedPage = null
         displayedNotes = emptyList()
         displayedHighlights = emptyList()
-        readingTitle.text = "阅读 · Reader"
-        readingHint.text = "选择书架中的文档，开始阅读"
+        pdfControls.isVisible = false
+        showTextMode()
         content.text = message
         updateAnnotationAction()
         if (::savePositionButton.isInitialized) updateReaderActions()
@@ -931,6 +995,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
     private fun updateReaderActions() {
         savePositionButton.isEnabled = !loading && displayedContent?.anchors?.isNotEmpty() == true
         resumeButton.isEnabled = !loading && displayedContent?.resumeOffset(displayedDocument?.version) != null
+        updateSearchControls()
         updateAnnotationAction()
     }
 
@@ -996,7 +1061,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         shelfCount.text = "${results.size} 本书 · 本地保存"
         list.setListData(results.map { "${it.title} (${documentStatusLabel(it)})" }.toTypedArray())
         val index = documentSelectionIndex(results, preferredId, previous)
-        if (results.isNotEmpty()) list.selectedIndex = index else clearReader("Import a TXT, Markdown, or PDF file to start.")
+        if (results.isNotEmpty()) list.selectedIndex = index else clearReader("请导入文本文档、Markdown 或 PDF 文件。")
     }
 
     private fun searchSemantically() {
@@ -1086,8 +1151,9 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         fun then(onFailure: ((Throwable) -> Unit)?, success: (T) -> Unit) {
             if (loading) return
             loading = true
-            status.text = "Working locally…"
+            status.text = "正在处理…"
             buttons.forEach { it.isEnabled = false }
+            updateSearchControls()
             list.isEnabled = false
             object : SwingWorker<T, Nothing>() {
                 override fun doInBackground(): T = operation(LocalLibrary(database))
@@ -1096,12 +1162,12 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                     buttons.forEach { it.isEnabled = true }
                     list.isEnabled = true
                     runCatching { get() }.onSuccess {
-                        status.text = "Local workspace"
+                        status.text = "本地工作区"
                         success(it)
                     }.onFailure {
                         val failure = it.cause ?: it
                         if (onFailure != null) onFailure(failure)
-                        else status.text = (failure as? IllegalArgumentException)?.message ?: "Local operation failed."
+                        else status.text = "操作未完成，请检查文档及相关设置。"
                     }
                     updateReaderActions()
                 }
@@ -1186,10 +1252,6 @@ internal data class ReaderContent(val text: String, val anchors: List<BlockAncho
 
     fun resumeOffset(version: String?): Int? = position?.takeIf { !it.stale && it.version == version }
         ?.let { saved -> offsetAt(saved.ordinal) }
-}
-
-private data class SearchChoice(val hit: SearchHit, val title: String, val snippet: String) {
-    override fun toString(): String = "${title.take(50)} · $snippet"
 }
 
 private data class AnnotationHighlight(val note: Note, val range: IntRange)
