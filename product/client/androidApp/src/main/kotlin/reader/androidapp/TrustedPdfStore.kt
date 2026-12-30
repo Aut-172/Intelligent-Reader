@@ -17,6 +17,7 @@ internal class TrustedPdfStore(private val context: Context) {
     private val directory = File(context.filesDir, "trusted-pdf")
     private val pages = context.getSharedPreferences("trusted-pdf-pages", Context.MODE_PRIVATE)
     private val names = context.getSharedPreferences("trusted-pdf-names", Context.MODE_PRIVATE)
+    private val bookmarks = context.getSharedPreferences("trusted-pdf-bookmarks", Context.MODE_PRIVATE)
 
     fun cleanupAbandoned() = synchronized(publishLock) {
         cleanupPendingLocked()
@@ -26,6 +27,9 @@ internal class TrustedPdfStore(private val context: Context) {
         }
         names.all.keys.filter { it !in existing }.takeIf { it.isNotEmpty() }?.let { stale ->
             names.edit().apply { stale.forEach { remove(it) } }.commit()
+        }
+        bookmarks.all.keys.filter { it !in existing }.takeIf { it.isNotEmpty() }?.let { stale ->
+            bookmarks.edit().apply { stale.forEach { remove(it) } }.commit()
         }
     }
 
@@ -123,18 +127,46 @@ internal class TrustedPdfStore(private val context: Context) {
         }
     }
 
+    fun bookmarkedPages(id: String): List<Int> {
+        if (open(id) == null) return emptyList()
+        return runCatching { bookmarks.getString(id, null) }.getOrNull()
+            ?.split(',')
+            ?.mapNotNull { it.toIntOrNull()?.takeIf { page -> page in 0 until PdfPagePreview.MAX_PAGES } }
+            ?.distinct()?.sorted()?.take(MAX_BOOKMARKS) ?: emptyList()
+    }
+
+    fun addBookmark(id: String, page: Int): Boolean = synchronized(publishLock) {
+        if (page !in 0 until PdfPagePreview.MAX_PAGES || open(id) == null) return@synchronized false
+        val current = bookmarkedPages(id)
+        if (page in current) return@synchronized true
+        if (current.size >= MAX_BOOKMARKS) return@synchronized false
+        bookmarks.edit().putString(id, (current + page).sorted().joinToString(",")).commit()
+    }
+
+    fun removeBookmark(id: String, page: Int): Boolean = synchronized(publishLock) {
+        if (open(id) == null) return@synchronized false
+        val current = bookmarkedPages(id)
+        if (page !in current) return@synchronized false
+        val remaining = current - page
+        val edit = bookmarks.edit()
+        if (remaining.isEmpty()) edit.remove(id) else edit.putString(id, remaining.joinToString(","))
+        edit.commit()
+    }
+
     fun remove(id: String): Boolean = synchronized(publishLock) {
         if (!id.matches(ENTRY_ID)) return@synchronized false
         val removed = File(directory, "$id.pdf").delete()
         if (removed) {
             pages.edit().remove(id).commit()
             names.edit().remove(id).commit()
+            bookmarks.edit().remove(id).commit()
         }
         removed
     }
 
     companion object {
         private const val MAX_ENTRIES = 20
+        private const val MAX_BOOKMARKS = 20
         private const val MAX_DISPLAY_NAME_LENGTH = 120
         private val publishLock = Any()
         private val ENTRY_ID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")

@@ -32,6 +32,9 @@ class PdfPreviewActivity : Activity() {
     private lateinit var next: Button
     private lateinit var pageInput: EditText
     private lateinit var goToPage: Button
+    private lateinit var bookmarkButton: Button
+    private lateinit var bookmarkStatus: TextView
+    private lateinit var bookmarkList: LinearLayout
     private lateinit var textButton: Button
     private lateinit var textStatus: TextView
     private lateinit var choose: Button
@@ -107,6 +110,22 @@ class PdfPreviewActivity : Activity() {
         }
         pageRow.addView(goToPage)
         content.addView(pageRow)
+        bookmarkButton = Button(this).apply {
+            text = "收藏本页"
+            setOnClickListener {
+                val id = savedId ?: return@setOnClickListener
+                if (!isNavigationAvailable() || bitmap == null) return@setOnClickListener
+                val saved = if (page in store.bookmarkedPages(id)) store.removeBookmark(id, page)
+                    else store.addBookmark(id, page)
+                bookmarkStatus.text = if (saved) "书签已更新" else "最多收藏 20 页；书签未改变"
+                updateNavigation()
+            }
+        }
+        content.addView(bookmarkButton)
+        bookmarkStatus = TextView(this)
+        content.addView(bookmarkStatus)
+        bookmarkList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(bookmarkList)
         textButton = Button(this).apply {
             text = "读取本页文字（按需）"
             setOnClickListener { readCurrentPageText() }
@@ -168,6 +187,7 @@ class PdfPreviewActivity : Activity() {
                         selected = uri
                         page = store.readingPage(id)
                         pageCount = 0
+                        bookmarkStatus.text = ""
                         show(page, fallbackToFirst = true)
                     }
                 }
@@ -185,6 +205,7 @@ class PdfPreviewActivity : Activity() {
                             clearImage()
                             textStatus.text = ""
                             pageCount = 0
+                            bookmarkStatus.text = ""
                             updateNavigation()
                         }
                         message.text = "已移除私有 PDF 副本"
@@ -219,6 +240,7 @@ class PdfPreviewActivity : Activity() {
                     selected = store.open(id)
                     page = 0
                     pageCount = 0
+                    bookmarkStatus.text = ""
                     refreshSaved()
                     show(0)
                 }
@@ -259,6 +281,7 @@ class PdfPreviewActivity : Activity() {
         pageCount = 0
         clearImage()
         textStatus.text = ""
+        bookmarkStatus.text = ""
         show(0)
     }
 
@@ -374,12 +397,15 @@ class PdfPreviewActivity : Activity() {
         requestedPage = index
         clearImage()
         textStatus.text = ""
+        bookmarkStatus.text = ""
         previous.isEnabled = false
         next.isEnabled = false
         pageInput.isEnabled = false
         goToPage.isEnabled = false
         locationButton.isEnabled = false
         locationInput.isEnabled = false
+        bookmarkButton.isEnabled = false
+        bookmarkList.removeAllViews()
         message.text = "正在本机渲染第 ${index + 1} 页…"
         worker.execute {
             val result = try {
@@ -436,6 +462,26 @@ class PdfPreviewActivity : Activity() {
         textButton.isEnabled = !importing && requestedPage == null && bitmap != null
         locationButton.isEnabled = Build.VERSION.SDK_INT >= 35 && !importing && !locating && requestedPage == null && bitmap != null
         locationInput.isEnabled = Build.VERSION.SDK_INT >= 35 && !importing && requestedPage == null && bitmap != null
+        bookmarkButton.isEnabled = savedId != null && isNavigationAvailable() && bitmap != null
+        refreshBookmarks()
+    }
+
+    private fun refreshBookmarks() {
+        bookmarkList.removeAllViews()
+        val id = savedId
+        if (id == null || pageCount == 0 || bitmap == null) {
+            bookmarkButton.text = "收藏本页"
+            return
+        }
+        val pages = store.bookmarkedPages(id).filter { it < pageCount }
+        bookmarkButton.text = if (page in pages) "取消本页书签" else "收藏本页"
+        pages.forEach { index ->
+            bookmarkList.addView(Button(this).apply {
+                text = "书签 · 第 ${index + 1} 页"
+                isEnabled = isNavigationAvailable()
+                setOnClickListener { if (isNavigationAvailable()) show(index) }
+            })
+        }
     }
 
     private fun isNavigationAvailable(): Boolean = !importing && selected != null && pageCount > 0 && requestedPage == null

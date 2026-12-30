@@ -263,6 +263,82 @@ class TrustedPdfStoreDeviceTest {
         }
     }
 
+    @Test fun bookmarksAreBoundedIsolatedAndCleanedWithPrivateCopies() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = TrustedPdfStore(context)
+        val bytes = syntheticPdf(21)
+        val firstId = store.publish(ByteArrayInputStream(bytes), bytes.size.toLong())
+        val secondId = store.publish(ByteArrayInputStream(bytes), bytes.size.toLong())
+        val preferences = context.getSharedPreferences("trusted-pdf-bookmarks", 0)
+        try {
+            assertFalse(store.addBookmark("not-an-id", 0))
+            assertFalse(store.addBookmark(firstId, -1))
+            assertFalse(store.addBookmark(firstId, PdfPagePreview.MAX_PAGES))
+            repeat(20) { assertTrue(store.addBookmark(firstId, it)) }
+            assertFalse(store.addBookmark(firstId, 20))
+            assertEquals((0 until 20).toList(), TrustedPdfStore(context).bookmarkedPages(firstId))
+            assertTrue(store.bookmarkedPages(secondId).isEmpty())
+            assertTrue(store.removeBookmark(firstId, 0))
+            assertTrue(store.addBookmark(firstId, 20))
+            assertTrue(store.addBookmark(secondId, 1))
+            assertTrue(store.remove(firstId))
+            assertFalse(preferences.contains(firstId))
+            assertTrue(store.bookmarkedPages(firstId).isEmpty())
+            assertEquals(listOf(1), store.bookmarkedPages(secondId))
+            assertTrue(File(context.filesDir, "trusted-pdf/$secondId.pdf").delete())
+            store.cleanupAbandoned()
+            assertFalse(preferences.contains(secondId))
+        } finally {
+            store.remove(firstId)
+            store.remove(secondId)
+        }
+    }
+
+    @Test fun bookmarkButtonsJumpAndPersistAcrossActivityReopen() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val store = TrustedPdfStore(context)
+        val bytes = syntheticPdf(2)
+        val id = store.publish(ByteArrayInputStream(bytes), bytes.size.toLong())
+        var activity: PdfPreviewActivity? = null
+        try {
+            activity = instrumentation.startActivitySync(
+                Intent(context, PdfPreviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ) as PdfPreviewActivity
+            openSavedPdf(instrumentation, requireNotNull(activity), id)
+            awaitPage(instrumentation, requireNotNull(activity), 1)
+            val bookmark = PdfPreviewActivity::class.java.getDeclaredField("bookmarkButton").apply { isAccessible = true }
+            val list = PdfPreviewActivity::class.java.getDeclaredField("bookmarkList").apply { isAccessible = true }
+            val next = PdfPreviewActivity::class.java.getDeclaredField("next").apply { isAccessible = true }
+            instrumentation.runOnMainSync {
+                (bookmark.get(activity) as Button).performClick()
+                assertEquals("书签 · 第 1 页", ((list.get(activity) as LinearLayout).getChildAt(0) as Button).text)
+                (next.get(activity) as Button).performClick()
+            }
+            awaitPage(instrumentation, requireNotNull(activity), 2)
+            instrumentation.runOnMainSync {
+                ((list.get(activity) as LinearLayout).getChildAt(0) as Button).performClick()
+            }
+            awaitPage(instrumentation, requireNotNull(activity), 1)
+            instrumentation.runOnMainSync { activity?.finish() }
+            activity = instrumentation.startActivitySync(
+                Intent(context, PdfPreviewActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ) as PdfPreviewActivity
+            openSavedPdf(instrumentation, requireNotNull(activity), id)
+            awaitPage(instrumentation, requireNotNull(activity), 1)
+            instrumentation.runOnMainSync {
+                assertEquals(1, (list.get(activity) as LinearLayout).childCount)
+                assertEquals("取消本页书签", (bookmark.get(activity) as Button).text)
+                (bookmark.get(activity) as Button).performClick()
+                assertEquals(0, (list.get(activity) as LinearLayout).childCount)
+            }
+            assertTrue(store.bookmarkedPages(id).isEmpty())
+        } finally {
+            activity?.let { current -> instrumentation.runOnMainSync { current.finish() } }
+            store.remove(id)
+        }
+    }
+
     @Test fun oldCopiesAndStaleNamesFallBackWithoutChangingPdfFiles() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val store = TrustedPdfStore(context)
