@@ -48,7 +48,7 @@ class PackagedDemoAcceptanceTest {
     }
 
     @Test fun recognizesTheShippedImageOnlyPdfWithoutModifyingIt() {
-        val source = packageRoot().resolve("demo/synthetic-scan.pdf")
+        val source = requireNotNull(demoScanSample(packageRoot().resolve("windowsApp/IntelligentReaderDemo.exe").toString()))
         val bytes = Files.readAllBytes(source)
         Loader.loadPDF(bytes).use { pdf ->
             assertEquals(1, pdf.numberOfPages)

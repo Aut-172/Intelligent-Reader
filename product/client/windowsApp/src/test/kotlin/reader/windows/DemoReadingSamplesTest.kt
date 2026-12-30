@@ -6,6 +6,7 @@ import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DemoReadingSamplesTest {
@@ -52,6 +53,18 @@ class DemoReadingSamplesTest {
         Files.delete(demo)
 
         assertTrue(demoReadingSamples(launcher.toString()).isEmpty())
+    }
+
+    @Test fun requiresTheExactPackagedScanAsARegularFile() {
+        val (launcher, demo) = packagedPaths()
+        Files.createFile(demo.resolve("unrelated.pdf"))
+        assertNull(demoScanSample(launcher.toString()))
+        val scan = Files.createFile(demo.resolve("synthetic-scan.pdf"))
+        assertEquals(scan, demoScanSample(launcher.toString()))
+        assertNull(demoScanSample("windowsApp/IntelligentReaderDemo.exe"))
+        Files.delete(scan)
+        Files.createDirectory(scan)
+        assertNull(demoScanSample(launcher.toString()))
     }
 
     private fun packagedPaths(): Pair<Path, Path> {

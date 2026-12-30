@@ -5,7 +5,13 @@ import java.nio.file.InvalidPathException
 import java.nio.file.LinkOption
 import java.nio.file.Path
 
-internal fun demoReadingSamples(appPath: String?): List<Path> {
+internal fun demoReadingSamples(appPath: String?): List<Path> =
+    demoSamples(appPath, listOf("reader-lab-battery.md", "reader-lab-thermal.md"))
+
+internal fun demoScanSample(appPath: String?): Path? =
+    demoSamples(appPath, listOf("synthetic-scan.pdf")).singleOrNull()
+
+private fun demoSamples(appPath: String?, names: List<String>): List<Path> {
     if (appPath.isNullOrBlank()) return emptyList()
     val launcher = try {
         Path.of(appPath)
@@ -17,8 +23,7 @@ internal fun demoReadingSamples(appPath: String?): List<Path> {
     val appDirectory = launcher.parent ?: return emptyList()
     val packageDirectory = appDirectory.parent ?: return emptyList()
     val demoDirectory = packageDirectory.resolve("demo")
-    val samples = listOf("reader-lab-battery.md", "reader-lab-thermal.md")
-        .map(demoDirectory::resolve)
+    val samples = names.map(demoDirectory::resolve)
     return try {
         if (!Files.isDirectory(appDirectory, LinkOption.NOFOLLOW_LINKS) ||
             !Files.isDirectory(packageDirectory, LinkOption.NOFOLLOW_LINKS) ||

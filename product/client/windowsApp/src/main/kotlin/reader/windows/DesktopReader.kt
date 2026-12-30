@@ -152,6 +152,9 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         if (offlineDemo && demoReadingSamples(System.getProperty("jpackage.app-path")).isNotEmpty()) {
             button("载入语义演示样例") { importDemoReadingSamples() }
         }
+        if (offlineDemo && demoScanSample(System.getProperty("jpackage.app-path")) != null) {
+            button("载入扫描演示样例") { importDemoScanSample() }
+        }
         button("Refresh") { refresh() }
         button("Read document") { selected()?.let(::read) }
         button("重试解析 / OCR", actions) { retryParsing() }
@@ -733,11 +736,25 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                 "Use ${path.fileName} as the current version of ${replace.title}?\n" +
                     "Notes and reading positions stay linked to their original version.",
                 "Replace document version", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return
+        importDocument(path, replace)
+    }
+
+    private fun importDocument(path: Path, replace: Document? = null) {
         load { library ->
             val imported = library.import(path, replace?.id, replace?.version)
             processPending(library)
             imported.id to library.documents()
         }.then { (importedId, results) -> showDocuments(results, importedId) }
+    }
+
+    private fun importDemoScanSample() {
+        if (!offlineDemo) return
+        val sample = demoScanSample(System.getProperty("jpackage.app-path"))
+        if (sample == null) {
+            status.text = "缺少扫描演示样例，请完整解压便携包。"
+            return
+        }
+        importDocument(sample)
     }
 
     private fun importDemoReadingSamples() {
