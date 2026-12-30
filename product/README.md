@@ -32,6 +32,8 @@ gradle -p product/client :windowsApp:run --args='gui'
 
 在 Windows 构建机完成 `:windowsApp:installDist` 后，以 JDK 21 的 `jpackage` 运行 `./product/scripts/package-windows-app.ps1 -OutputRoot <已有输出目录>`。该步骤生成两个原生启动器和内置运行时，不需要 WiX；输出的 `IntelligentReader/` 目录可整体打包与双击。Product CI 保留开发分发件，并另传 `reader-windows-portable`。
 
+完整离线演示包可做实物验收：将 `READER_DEMO_TEST_PACKAGE` 指向含 `windowsApp/` 和 `demo/` 的解压根目录，按下文配置可信本机 Tesseract（`eng`），从仓库根目录运行 `gradle -p product/client :windowsApp:test --tests reader.windows.PackagedDemoAcceptanceTest`。测试用包内 E5 模型和两份样例验证跨文件排序与单文件范围，并确认扫描 PDF 没有文字层、OCR 后能查到第 1 页且原件未变。未配置包目录时跳过，不访问网络，也不替代手动 GUI 验收。
+
 本地搜索结果显示命中附近的预览；打开时选中实际匹配文字，含同一正文块内仅有空白差异的跨行短语。若索引命中仍无法可靠映射到原文，例如因标点或重音归一化，只打开命中段落并提示未高亮（PV-W28/W40）。
 
 Windows 窗口导入完成后优先打开刚导入的文档；普通刷新仍保留原选择（PV-W41）。
