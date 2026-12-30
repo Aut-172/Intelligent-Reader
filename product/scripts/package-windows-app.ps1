@@ -26,7 +26,7 @@ if ($libraries.Count -eq 0 -or @($libraries | Where-Object Extension -eq '.jar')
     throw 'Windows installDist libraries are incomplete.'
 }
 
-$jpackage = (Get-Command jpackage -CommandType Application -ErrorAction Stop).Source
+$jpackage = (Get-Command jpackage -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $jarTool = Join-Path (Split-Path -Parent $jpackage) 'jar.exe'
 if (!(Test-Path -LiteralPath $jarTool -PathType Leaf)) { throw 'The JDK jar tool is missing.' }
 $version = (& $jpackage --version) -join ''
