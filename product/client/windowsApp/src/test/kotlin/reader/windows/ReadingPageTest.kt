@@ -24,12 +24,22 @@ class ReadingPageTest {
         assertTrue(StyleConstants.isBold(page.styled.getCharacterElement(text.indexOf("bold")).attributes))
         assertTrue(StyleConstants.isItalic(page.styled.getCharacterElement(text.indexOf("soft")).attributes))
         assertTrue(StyleConstants.isUnderline(page.styled.getCharacterElement(text.indexOf("local")).attributes))
+        assertEquals(ReaderFonts.family, StyleConstants.getFontFamily(page.styled.getCharacterElement(text.indexOf("Chapter")).attributes))
+        assertEquals(ReaderFonts.family, StyleConstants.getFontFamily(page.styled.getCharacterElement(text.indexOf("bold")).attributes))
         assertEquals("Monospaced", StyleConstants.getFontFamily(page.styled.getCharacterElement(text.indexOf("val n")).attributes))
         assertEquals(4, page.content.ordinalAt(text.indexOf("Item")))
         assertNull(page.selection(text.indexOf("bold"), text.length))
         val selection = requireNotNull(page.selection(text.indexOf("bold"), text.indexOf("bold") + 4))
         assertEquals("bold", selection.quote)
         assertEquals("Quote: bold\nRange: ${selection.start}–${selection.end}\n\nMy thought", annotationText(selection, "My thought"))
+    }
+
+    @Test fun prefersInstalledSansSerifOnlyWhenItSupportsChineseAndLatin() {
+        val installed = listOf("Microsoft YaHei", "Microsoft YaHei UI")
+        assertEquals("Microsoft YaHei UI", ReaderFonts.chooseFamily(installed) { it == "Microsoft YaHei UI" })
+        assertEquals("Microsoft YaHei", ReaderFonts.chooseFamily(installed) { it == "Microsoft YaHei" })
+        assertEquals("SansSerif", ReaderFonts.chooseFamily(installed) { false })
+        assertEquals("SansSerif", ReaderFonts.chooseFamily(emptyList()) { true })
     }
 
     @Test fun keepsRawEvidenceMappingForVisibleTextAndPlainDocuments() {

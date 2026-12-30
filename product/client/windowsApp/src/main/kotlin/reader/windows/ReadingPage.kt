@@ -57,7 +57,7 @@ internal fun renderReadingPage(document: Document, blocks: List<Block>, position
     val sourceOffsets = mutableMapOf<Int, List<Int>>()
     val markdown = document.title.substringAfterLast('.', "").lowercase() in setOf("md", "markdown")
     val body = SimpleAttributeSet().apply {
-        StyleConstants.setFontFamily(this, "Serif")
+        StyleConstants.setFontFamily(this, ReaderFonts.family)
         StyleConstants.setFontSize(this, 19)
         StyleConstants.setForeground(this, ink)
         StyleConstants.setLineSpacing(this, 0.25f)
