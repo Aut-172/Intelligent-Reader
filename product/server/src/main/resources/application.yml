@@ -21,5 +21,11 @@ reader:
     cursor-secret: ${READER_SYNC_CURSOR_SECRET:}
   ai:
     demo-enabled: ${READER_AI_DEMO_ENABLED:false}
+  pilot:
+    enabled: ${READER_PILOT_ENABLED:false}
+    operator-secret: ${READER_PILOT_OPERATOR_SECRET:}
+    release-reference: ${READER_PILOT_RELEASE_REFERENCE:}
+    token-rule-reference: ${READER_PILOT_TOKEN_RULE_REFERENCE:}
+    counter-url: ${READER_PILOT_COUNTER_URL:}
   worker:
     audit-retention-days: ${READER_AUDIT_RETENTION_DAYS:0}

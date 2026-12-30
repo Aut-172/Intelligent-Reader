@@ -83,13 +83,13 @@ java -jar product/server/target/reader-server-0.1.0-SNAPSHOT.jar
 - 演示服务取消先固化终态，再移除排队任务或尝试中断运行线程。适配器即使迟到返回，答案也不会覆盖 `cancelled`；已完成答案保持不变。此验证不表示真实供应商已停止生成或计费（PV-S09）。
 - `READER_AUDIT_RETENTION_DAYS=0`（默认）不启用审计清理。只有确认保留策略后才设正值；它不决定同步 tombstone 的期限。
 
-真实模型试点尚未放行：`SyntheticPilot` 是没有运行入口的内部组件，只构造固定合成预览。测试通过计数器和传输替身验证“确认 → 输入上限 → `SyntheticPilotBudget` 预占 → 发送 → 校验结构化输出与引用 ID”。试点与演示 API 隔离；没有实际网络客户端接入、本地精确计数器或操作者授权入口。核验方式：`mvn -B -f product/server/pom.xml '-Dtest=SyntheticPilotTest,SyntheticPilotBudgetTest' test`。
+真实模型试点尚未放行。`/internal/pilot/preview` 与 `/internal/pilot/run` 是独立于演示 API 的服务端管理员入口，默认关闭，仅接受环回来源及专用操作者密钥；预览固定合成样本，运行还需匹配一次性尝试 ID 和明确确认。预算必须单独启用并核验价格。环回 `/count` 计数服务需按完整出站 JSON 返回 SHA-256 和精确输入 token 数；哈希绑定不能证明计数规则正确，计数服务及专用项目的版本、价格、政策和授权仍需按 RD-06 独立核验，不能凭环境变量或测试结果放行真实调用。离线核验：`mvn -o -B -f product/server/pom.xml '-Dtest=PilotAdminControllerTest,PilotAdminServiceTest,PilotInputCounterTest,SyntheticPilotTest' test`。
 
 `SyntheticPilotOperator` 可在内部离线演练固定样例的人为确认，使用独立预览类型，不触发传输或计费，也不构成真实调用授权（PV-S20）。
 
 按[开发决策 RD-05](../docs/开发追踪/01-产品开发决策记录.md#rd-05试点供应方优先级)，首选 `https://cf.api.fan/v1` / `gpt-6-sol`。`PackyPilotTransport` 只接受固定合成样本，生成发往固定 `/v1/responses` 的请求，限制响应大小，不跟进 3xx 或重试失败请求；`PilotResponsesCodec` 拒绝模型不一致、截断、拒答和非预期输出。测试使用假凭据和网络替身；设置 `PACKY_AZURE_API_KEY` 不会开启联网。执行 `mvn -B -f product/server/pom.xml '-Dtest=PackyPilotTransportTest,PilotResponsesCodecTest,SyntheticPilotTest' test`；结果不代表供应方已经互通或快照已锁定。
 
-`PilotHttpExchange` 的 JDK 客户端只在测试中装配到环回服务。它不使用代理或自动重定向；期限覆盖完整响应体，成功响应流最多接收 64 KiB。复现：`mvn -B -f product/server/pom.xml '-Dtest=PilotHttpExchangeTest,PackyPilotTransportTest' test`。不读取专用项目凭据，不代表真实供应商侧行为已验收。
+`PilotHttpExchange` 的 JDK 客户端在离线测试中装配到环回服务，管理员入口仅在显式放行后才会构造固定供应商客户端。它不使用代理或自动重定向；期限覆盖完整响应体，成功响应流最多接收 64 KiB。复现：`mvn -B -f product/server/pom.xml '-Dtest=PilotHttpExchangeTest,PackyPilotTransportTest' test`。测试不读取专用项目凭据，不代表真实供应商侧行为已验收。
 
 环回集成（PV-S08）复用 PostgreSQL/Flyway 测试库，装配固定样本、预算与 HTTP 合同：接收方能从独立连接读到已提交的预占；未确认或预算关闭不发请求；响应体超时保留预占，同一预览不能再次发送。复现：`mvn -B -f product/server/pom.xml '-Dtest=SyntheticPilotBudgetTest,PilotHttpExchangeTest,PackyPilotTransportTest' test`。测试中的固定 token 计数和假凭据仅用于预验收。
 
