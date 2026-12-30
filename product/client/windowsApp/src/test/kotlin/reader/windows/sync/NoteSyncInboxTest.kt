@@ -77,8 +77,8 @@ class NoteSyncInboxTest {
             inbox.apply(later.checkpoint, page(3, 3, "epoch", emptyList(), epoch = 2))
         }.message)
         assertEquals("SYNC_SCOPE_MISMATCH", assertFailsWith<IllegalStateException> {
-            inbox.apply(later.checkpoint, page(3, 3, "foreign", emptyList()).copy(
-                checkpoint = page(3, 3, "foreign", emptyList()).checkpoint.copy(scope = "foreign")))
+            val foreign = page(3, 3, "foreign", emptyList())
+            inbox.apply(later.checkpoint, foreign.copy(checkpoint = foreign.checkpoint.copy(scope = "foreign")))
         }.message)
         assertEquals("SYNC_INVALID_RESPONSE", assertFailsWith<IllegalStateException> {
             inbox.apply(later.checkpoint, page(3, 3, "later", listOf(ShortNoteFeedChange(3, noteId, true))))
@@ -87,6 +87,23 @@ class NoteSyncInboxTest {
         assertFailsWith<IllegalArgumentException> { inbox.entries(limit = 1001) }
         assertEquals(later.checkpoint, NoteSyncInbox(path, scope).checkpoint())
         assertEquals(note, inbox.entries().single().note)
+    }
+
+    @Test fun noteAndConflictWithSameEntityIdKeepIndependentRevisions() {
+        val inbox = NoteSyncInbox(path, scope)
+        val original = ShortNoteFeedChange(1, noteId, false, note = note)
+        val conflict = ShortNoteFeedChange(2, noteId, false, conflict = ShortNoteConflict(
+            noteId, 1, UUID.randomUUID().toString(), "2026-01-01T00:00:00Z",
+            "2026-01-01T00:00:01Z", note.copy(text = "Conflict copy")))
+        val first = page(3, 2, "first", listOf(original, conflict))
+        inbox.apply(null, first)
+        inbox.apply(first.checkpoint, page(3, 3, "second", listOf(ShortNoteFeedChange(3, noteId, true))))
+
+        val reopened = NoteSyncInbox(path, scope)
+        assertEquals(listOf(3L, 2L), reopened.entries().map { it.revision })
+        assertEquals(listOf(conflict), reopened.entries(onlyConflicts = true))
+        assertEquals(3L, reopened.entries().first().revision)
+        assertTrue(reopened.entries().first().deleted)
     }
 
     @Test fun rollsBackEveryEntryAndCheckpointWhenPersistenceFailsMidPage() {

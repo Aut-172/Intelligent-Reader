@@ -28,7 +28,7 @@ internal class NoteSyncInbox(private val path: Path, private val scope: String) 
                 kind TEXT NOT NULL, deleted INTEGER NOT NULL,
                 version_hash TEXT, anchor_profile TEXT, anchor_ordinal INTEGER, note_text TEXT,
                 original_note_id TEXT, base_revision INTEGER, source_device_id TEXT,
-                client_created_at TEXT, created_at TEXT, PRIMARY KEY (scope, entity_id)
+                client_created_at TEXT, created_at TEXT, PRIMARY KEY (scope, kind, entity_id)
             )""")
         }
     }
@@ -38,10 +38,10 @@ internal class NoteSyncInbox(private val path: Path, private val scope: String) 
     fun entries(limit: Int = 100, onlyConflicts: Boolean = false): List<ShortNoteFeedChange> {
         require(limit in 1..1000) { "SYNC_INBOX_LIMIT" }
         return read { database ->
-        database.rows("""SELECT entity_id,revision,kind,deleted,version_hash,anchor_profile,anchor_ordinal,
-            note_text,original_note_id,base_revision,source_device_id,client_created_at,created_at
-            FROM note_inbox_entry WHERE scope=? AND (?=0 OR kind='SHORT_NOTE_CONFLICT')
-            ORDER BY revision DESC,entity_id LIMIT ?""", scope, if (onlyConflicts) 1 else 0, limit, map = ::entry)
+            database.rows("""SELECT entity_id,revision,kind,deleted,version_hash,anchor_profile,anchor_ordinal,
+                note_text,original_note_id,base_revision,source_device_id,client_created_at,created_at
+                FROM note_inbox_entry WHERE scope=? AND (?=0 OR kind='SHORT_NOTE_CONFLICT')
+                ORDER BY revision DESC,kind,entity_id LIMIT ?""", scope, if (onlyConflicts) 1 else 0, limit, map = ::entry)
         }
     }
 
@@ -93,7 +93,7 @@ internal class NoteSyncInbox(private val path: Path, private val scope: String) 
             (scope,entity_id,revision,kind,deleted,version_hash,anchor_profile,anchor_ordinal,note_text,
              original_note_id,base_revision,source_device_id,client_created_at,created_at)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(scope,entity_id) DO UPDATE SET
+            ON CONFLICT(scope,kind,entity_id) DO UPDATE SET
                 revision=excluded.revision,kind=excluded.kind,deleted=excluded.deleted,
                 version_hash=excluded.version_hash,anchor_profile=excluded.anchor_profile,
                 anchor_ordinal=excluded.anchor_ordinal,note_text=excluded.note_text,
