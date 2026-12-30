@@ -86,6 +86,46 @@ class SyntheticPilotBudgetTest {
     }
 
     @Test
+    void inspectsBudgetWithoutReservingOrClaimingLiveReadiness() {
+        assertThat(budget.inspect()).isEqualTo(new SyntheticPilotBudget.BudgetSnapshot(
+                SyntheticPilotBudget.BudgetGate.DISABLED, 0, 0, null));
+        enableWithRates(750_000, 4_500_000);
+        assertThat(budget.inspect()).isEqualTo(new SyntheticPilotBudget.BudgetSnapshot(
+                SyntheticPilotBudget.BudgetGate.BUDGET_CAPACITY_ONLY, 0, 0, 5376L));
+        assertThat(reservations()).isEmpty();
+
+        assertThat(budget.reserve(UUID.randomUUID())).isTrue();
+        jdbc.update("UPDATE ai_request.synthetic_pilot_budget SET enabled=false");
+        assertThat(budget.inspect()).isEqualTo(new SyntheticPilotBudget.BudgetSnapshot(
+                SyntheticPilotBudget.BudgetGate.DISABLED, 1, 5376, null));
+    }
+
+    @Test
+    void inspectionDistinguishesAttemptAndCostLimits() {
+        enableWithRates(750_000, 4_500_000);
+        for (int attempt = 0; attempt < 100; attempt++) {
+            assertThat(budget.reserve(UUID.randomUUID())).isTrue();
+        }
+        assertThat(budget.inspect().gate()).isEqualTo(SyntheticPilotBudget.BudgetGate.ATTEMPT_LIMIT);
+        assertThat(budget.inspect().attempts()).isEqualTo(100);
+
+        jdbc.update("DELETE FROM ai_request.synthetic_pilot_reservation");
+        enableWithRates(125_000_000, 1_929_687_500);
+        assertThat(budget.reserve(UUID.randomUUID())).isTrue();
+        assertThat(budget.inspect().gate()).isEqualTo(SyntheticPilotBudget.BudgetGate.COST_LIMIT);
+        assertThat(budget.inspect().attempts()).isEqualTo(1);
+    }
+
+    @Test
+    void inspectionFailsClosedWhenBudgetRowIsMissing() {
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            jdbc.update("DELETE FROM ai_request.synthetic_pilot_budget");
+            assertThat(budget.inspect().gate()).isEqualTo(SyntheticPilotBudget.BudgetGate.DATA_UNAVAILABLE);
+            status.setRollbackOnly();
+        });
+    }
+
+    @Test
     void commitsBeforeTheCallerOutcomeAndRejectsDuplicateAttempts() {
         enableWithRates(750_000, 4_500_000);
         UUID attempt = UUID.randomUUID();

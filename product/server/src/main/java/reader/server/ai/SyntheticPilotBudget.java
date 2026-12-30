@@ -3,6 +3,7 @@ package reader.server.ai;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.UUID;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Isolation;
@@ -42,6 +43,46 @@ public class SyntheticPilotBudget {
                 VALUES (?, ?) ON CONFLICT (attempt_id) DO NOTHING
                 """, attemptId, reserved) == 1;
     }
+
+    BudgetSnapshot inspect() {
+        try {
+            var configuration = jdbc.query("""
+                    SELECT enabled, input_microusd_per_million, output_microusd_per_million
+                    FROM ai_request.synthetic_pilot_budget WHERE singleton
+                    """, (row, index) -> new Configuration(row.getBoolean(1),
+                    (Long) row.getObject(2), (Long) row.getObject(3)));
+            if (configuration.size() != 1) return new BudgetSnapshot(BudgetGate.DATA_UNAVAILABLE, 0, 0, null);
+            var usage = jdbc.queryForObject("""
+                    SELECT count(*), coalesce(sum(reserved_microusd), 0)
+                    FROM ai_request.synthetic_pilot_reservation
+                    """, (row, index) -> new Usage(row.getLong(1), row.getLong(2)));
+            var settings = configuration.getFirst();
+            if (!settings.enabled()) {
+                return new BudgetSnapshot(BudgetGate.DISABLED, usage.attempts(), usage.microusd(), null);
+            }
+            if (settings.input() == null || settings.output() == null
+                    || settings.input() <= 0 || settings.output() <= 0) {
+                return new BudgetSnapshot(BudgetGate.PRICING_UNVERIFIED, usage.attempts(), usage.microusd(), null);
+            }
+            BigDecimal cost = new Rates(settings.input(), settings.output()).maxRequestCost();
+            if (cost.compareTo(BigDecimal.valueOf(MAX_MICRO_USD)) > 0) {
+                return new BudgetSnapshot(BudgetGate.COST_LIMIT, usage.attempts(), usage.microusd(), null);
+            }
+            long next = cost.longValueExact();
+            BudgetGate gate = usage.attempts() >= MAX_ATTEMPTS ? BudgetGate.ATTEMPT_LIMIT
+                    : usage.microusd() > MAX_MICRO_USD - next ? BudgetGate.COST_LIMIT
+                    : BudgetGate.BUDGET_CAPACITY_ONLY;
+            return new BudgetSnapshot(gate, usage.attempts(), usage.microusd(), next);
+        } catch (DataAccessException exception) {
+            return new BudgetSnapshot(BudgetGate.DATA_UNAVAILABLE, 0, 0, null);
+        }
+    }
+
+    enum BudgetGate { DATA_UNAVAILABLE, DISABLED, PRICING_UNVERIFIED, ATTEMPT_LIMIT, COST_LIMIT, BUDGET_CAPACITY_ONLY }
+
+    record BudgetSnapshot(BudgetGate gate, long attempts, long reservedMicrousd, Long nextAttemptMicrousd) { }
+
+    private record Configuration(boolean enabled, Long input, Long output) { }
 
     private record Rates(long input, long output) {
         BigDecimal maxRequestCost() {
