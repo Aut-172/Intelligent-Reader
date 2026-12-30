@@ -47,6 +47,7 @@ foreach ($sample in 'reader-course-sample.md', 'reader-lab-battery.md', 'reader-
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../demo/$sample") -Destination (Join-Path $package "demo/$sample") -ErrorAction Stop
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../demo/README.md') -Destination (Join-Path $package 'demo/README.md') -ErrorAction Stop
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../demo/一期重点演示.md') -Destination (Join-Path $package 'demo/一期重点演示.md') -ErrorAction Stop
 if ($scan) { Copy-Item -LiteralPath $scan -Destination (Join-Path $package 'demo/synthetic-scan.pdf') -ErrorAction Stop }
 if ($model) {
     $modelOut = Join-Path $package 'windowsApp/app/semantic-model'
