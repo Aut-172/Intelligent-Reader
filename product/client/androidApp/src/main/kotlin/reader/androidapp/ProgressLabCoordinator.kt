@@ -11,8 +11,10 @@ internal class ProgressLabCoordinator(
     private val library: LocalLibrary,
     private val outbox: ProgressOutbox,
     private val credentials: ProgressCredentialStore,
+    private val noteInbox: ShortNoteInbox? = null,
 ) : AutoCloseable {
-    constructor(context: Context) : this(LocalLibrary(context), ProgressOutbox(context), ProgressCredentialStore(context, "sync-lab"))
+    constructor(context: Context) : this(LocalLibrary(context), ProgressOutbox(context),
+        ProgressCredentialStore(context, "sync-lab"), ShortNoteInbox(context))
 
     init { check(BuildConfig.ENABLE_SYNC_LAB) }
 
@@ -73,6 +75,27 @@ internal class ProgressLabCoordinator(
         val queued = pending.count { it.status == ProgressOutboxStatus.QUEUED }
         val blocked = pending.count { it.status == ProgressOutboxStatus.BLOCKED }
         return "待发 $queued 条，受阻 $blocked 条；不会自动发送"
+    }
+
+    fun pullNotePage(scope: ProgressCredentialScope): String {
+        val inbox = requireNotNull(noteInbox) { "SYNC_NOTE_INBOX_UNAVAILABLE" }
+        val checkpoint = inbox.pullNext(scope, gateway(scope))
+        return "笔记收件箱已消费至修订 ${checkpoint.consumedRevision} / ${checkpoint.serverRevision}；仅拉取一页，未发送或附着本机笔记"
+    }
+
+    fun savedConflicts(scope: ProgressCredentialScope): String {
+        require(scope.gatewayOrigin.startsWith("http://127.0.0.1:")) { "SYNC_LOOPBACK_GATEWAY_REQUIRED" }
+        val conflicts = requireNotNull(noteInbox) { "SYNC_NOTE_INBOX_UNAVAILABLE" }
+            .recentConflicts(scope).mapNotNull { it.conflict?.let { copy -> it to copy } }
+        if (conflicts.isEmpty()) return "该测试会话没有已保存的冲突副本"
+        return conflicts.joinToString("\n\n") { (change, copy) ->
+            "副本 ${change.entityId}（修订 ${change.revision}）\n" +
+                "原笔记 ${copy.originalNoteId} · 基线 ${copy.baseRevision}\n" +
+                "来源设备 ${copy.sourceDeviceId}\n" +
+                "客户端创建 ${copy.clientCreatedAt} · 服务端创建 ${copy.createdAt}\n" +
+                "锚点 ${copy.note.anchor.anchorProfile} / ${copy.note.anchor.documentVersionHash} / " +
+                "${copy.note.anchor.anchorOrdinal}\n${copy.note.text}"
+        }
     }
 
     fun discardNext(scope: ProgressCredentialScope): String {
@@ -140,6 +163,7 @@ internal class ProgressLabCoordinator(
         ProgressBindingScope(UUID.fromString(sessionId), UUID.fromString(deviceId), gatewayOrigin)
 
     override fun close() {
+        noteInbox?.close()
         outbox.close()
         library.close()
     }

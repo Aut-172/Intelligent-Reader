@@ -10,6 +10,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import java.util.concurrent.Executors
 
@@ -45,6 +46,20 @@ internal class ProgressLabPanel(
             selected { document, _ ->
                 run { coordinator.previewRemote(activeScope(), document) }
             }
+        })
+        addView(TextView(activity).apply { text = "笔记收件箱 · 仅测试会话，本机独立保存，不附着段落" })
+        addView(button("拉取一页笔记变更（只读）") {
+            confirm("仅从已验证的回环会话拉取一页变更，保存笔记、墓碑与冲突副本；不发送笔记或修改本机段落。") {
+                run { coordinator.pullNotePage(activeScope()) }
+            }
+        })
+        addView(button("查看本机最近 100 条冲突副本") {
+            run(display = { message ->
+                val text = TextView(activity).apply { this.text = message; setPadding(24, 16, 24, 16) }
+                val scroll = ScrollView(activity).apply { addView(text) }
+                AlertDialog.Builder(activity).setTitle("最近 100 条冲突副本 · 仅本机查看")
+                    .setView(scroll).setPositiveButton("关闭", null).show()
+            }) { coordinator.savedConflicts(activeScope()) }
         })
         addView(button("准备当前段落进度") {
             selected { document, ordinal ->
@@ -130,7 +145,7 @@ internal class ProgressLabPanel(
             .setPositiveButton("确认") { _, _ -> proceed() }.show()
     }
 
-    private fun run(onSuccess: () -> Unit = {}, action: () -> String) {
+    private fun run(onSuccess: () -> Unit = {}, display: ((String) -> Unit)? = null, action: () -> String) {
         if (closed) return
         buttons.forEach { it.isEnabled = false }
         status.text = "操作中…"
@@ -145,9 +160,12 @@ internal class ProgressLabPanel(
             }
             main.post {
                 if (!closed) {
-                    status.text = message
+                    status.text = if (succeeded && display != null) "已在本机查看冲突副本" else message
                     buttons.forEach { it.isEnabled = true }
-                    if (succeeded) onSuccess()
+                    if (succeeded) {
+                        display?.invoke(message)
+                        onSuccess()
+                    }
                 }
             }
         }
