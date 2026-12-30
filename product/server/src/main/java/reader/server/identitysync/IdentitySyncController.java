@@ -47,15 +47,13 @@ public class IdentitySyncController {
     public SyncContract.PushResult push(@RequestBody SyncContract.Push request,
             @RequestHeader("Idempotency-Key") String key, @RequestHeader("Authorization") String authorization,
             Principal principal) {
-        String bearer = authorization.substring(7);
-        return sync.push(UUID.fromString(principal.getName()), identities.sessionId(bearer),
-                identities.deviceId(bearer), key, request);
+        return sync.pushFromSession(UUID.fromString(principal.getName()), authorization.substring(7), key, request);
     }
 
     @GetMapping("/sync/pull")
     public SyncContract.ChangeBatch pull(@RequestParam(required = false) String cursor,
             @RequestParam(defaultValue = "100") int limit, @RequestHeader("Authorization") String authorization,
             Principal principal) {
-        return sync.pull(UUID.fromString(principal.getName()), identities.sessionId(authorization.substring(7)), cursor, limit);
+        return sync.pull(UUID.fromString(principal.getName()), identities.current(authorization.substring(7)).sessionId(), cursor, limit);
     }
 }

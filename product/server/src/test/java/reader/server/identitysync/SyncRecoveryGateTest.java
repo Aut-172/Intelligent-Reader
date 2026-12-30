@@ -33,8 +33,6 @@ class SyncRecoveryGateTest {
     @BeforeEach
     void session() {
         when(identities.authenticatedSession("test-token")).thenReturn(account);
-        when(identities.sessionId("test-token")).thenReturn(session);
-        when(identities.deviceId("test-token")).thenReturn(device);
         when(identities.current("test-token")).thenReturn(new SyncContract.CurrentSession(session, device));
     }
 

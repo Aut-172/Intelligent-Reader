@@ -18,19 +18,34 @@ public class SyncService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final SyncCursor cursors;
+    private final IdentityService identities;
     private final boolean enabled;
 
-    public SyncService(JdbcTemplate jdbc, ObjectMapper mapper, SyncCursor cursors,
+    public SyncService(JdbcTemplate jdbc, ObjectMapper mapper, SyncCursor cursors, IdentityService identities,
             @Value("${reader.sync.enabled:false}") boolean enabled) {
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.cursors = cursors;
+        this.identities = identities;
         this.enabled = enabled;
     }
 
     @Transactional
-    public SyncContract.PushResult push(UUID account, UUID session, UUID device, String requestKey, SyncContract.Push request) {
+    public SyncContract.PushResult pushFromSession(UUID account, String bearer, String requestKey, SyncContract.Push request) {
         requireEnabled();
+        var accountState = account(account, true);
+        var session = identities.lockCurrent(account, bearer);
+        return pushLocked(account, accountState, session.sessionId(), session.deviceId(), requestKey, request);
+    }
+
+    @Transactional
+    SyncContract.PushResult push(UUID account, UUID session, UUID device, String requestKey, SyncContract.Push request) {
+        requireEnabled();
+        return pushLocked(account, account(account, true), session, device, requestKey, request);
+    }
+
+    private SyncContract.PushResult pushLocked(UUID account, AccountState accountState, UUID session, UUID device,
+            String requestKey, SyncContract.Push request) {
         if (requestKey == null || !requestKey.matches("[A-Za-z0-9_-]{8,128}") || request == null
                 || request.deviceId() == null || !request.deviceId().equals(device) || request.syncEpoch() == null
                 || request.baseRevision() == null || request.baseRevision() < 0 || request.operations() == null
@@ -43,7 +58,6 @@ public class SyncService {
             payloads.add(normalized);
         }
         String fingerprint = Secrets.hash(json(request));
-        var accountState = account(account, true);
         if (request.syncEpoch() != accountState.epoch()) throw new SyncFailure("EPOCH_MISMATCH", HttpStatus.CONFLICT);
         var priorBatch = jdbc.query("SELECT fingerprint, response::text FROM identity_sync.push_request_result WHERE account_id=? AND request_key=?",
                 (rs, row) -> new Stored(rs.getString(1), rs.getString(2)), account, requestKey);

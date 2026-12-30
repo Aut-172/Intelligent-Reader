@@ -38,6 +38,7 @@ class SyncDeletionTest {
     @Autowired private ObjectMapper mapper;
     @Autowired private SyncService sync;
     @Autowired private SyncCursor cursors;
+    @Autowired private IdentityService identities;
 
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry registry) {
@@ -219,7 +220,7 @@ class SyncDeletionTest {
         Flyway.configure().dataSource(sourceData).load().migrate();
         var sourceJdbc = new JdbcTemplate(sourceData);
         var sourceTransactions = new TransactionTemplate(new DataSourceTransactionManager(sourceData));
-        var source = new SyncService(sourceJdbc, mapper, cursors, true);
+        var source = new SyncService(sourceJdbc, mapper, cursors, new IdentityService(sourceJdbc, sourceTransactions), true);
         UUID account = newAccount(sourceJdbc);
         UUID entity = UUID.randomUUID();
         var writer = peer();
@@ -233,7 +234,7 @@ class SyncDeletionTest {
 
         var beforeJdbc = new JdbcTemplate(recoveryDatabase("sync_recovery_before"));
         beforeJdbc.update("UPDATE identity_sync.account SET sync_epoch=2 WHERE id=?", account);
-        var before = new SyncService(beforeJdbc, mapper, cursors, true);
+        var before = new SyncService(beforeJdbc, mapper, cursors, identities, true);
         assertConflict("REBASE_REQUIRED", () -> before.pull(account, offlinePeer.session(), oldCursor, 1));
         var incompleteHistory = before.pull(account, offlinePeer.session(), null, 100);
         assertThat(incompleteHistory.serverRevision()).isEqualTo(1);
@@ -247,7 +248,7 @@ class SyncDeletionTest {
 
         var afterJdbc = new JdbcTemplate(recoveryDatabase("sync_recovery_after"));
         afterJdbc.update("UPDATE identity_sync.account SET sync_epoch=2 WHERE id=?", account);
-        var after = new SyncService(afterJdbc, mapper, cursors, true);
+        var after = new SyncService(afterJdbc, mapper, cursors, identities, true);
         assertConflict("REBASE_REQUIRED", () -> after.pull(account, offlinePeer.session(), oldCursor, 1));
         var firstPage = after.pull(account, offlinePeer.session(), null, 1);
         assertThat(firstPage.syncEpoch()).isEqualTo(2);

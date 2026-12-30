@@ -1,6 +1,7 @@
 package reader.server.identitysync;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -42,6 +43,7 @@ class SyncRevocationTest {
     @Autowired private MockMvc mvc;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private IdentityService identities;
+    @Autowired private SyncService sync;
     @Autowired private ObjectMapper mapper;
 
     @DynamicPropertySource
@@ -83,6 +85,9 @@ class SyncRevocationTest {
         String key = "synthetic-revocation";
         mvc.perform(revoke(peer, writer.id(), key))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.revocationRevision").value(1));
+        SyncFailure rejected = assertThrows(SyncFailure.class, () -> sync.pushFromSession(account,
+                writer.tokens().accessToken(), "synthetic-progress", mapper.readValue(initial, SyncContract.Push.class)));
+        assertThat(rejected.code()).isEqualTo("AUTH_REQUIRED");
         mvc.perform(push(writer, "synthetic-progress", initial))
                 .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("AUTH_REQUIRED"));
         mvc.perform(push(writer, "synthetic-new-progress", pushBody(writer, entity, 1, 75)))

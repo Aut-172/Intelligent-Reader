@@ -110,23 +110,24 @@ public class IdentityService {
         return result.isEmpty() ? null : result.getFirst();
     }
 
-    public UUID sessionId(String bearer) {
-        return jdbc.queryForObject("SELECT id FROM identity_sync.device_session WHERE access_hash=? AND NOT revoked AND access_expires_at > now()",
-                UUID.class, Secrets.hash(bearer));
-    }
-
     public SyncContract.CurrentSession current(String bearer) {
         var sessions = jdbc.query("SELECT id,device_id FROM identity_sync.device_session " +
                         "WHERE access_hash=? AND NOT revoked AND access_expires_at > now()",
                 (rows, index) -> new SyncContract.CurrentSession(rows.getObject(1, UUID.class), rows.getObject(2, UUID.class)),
                 Secrets.hash(bearer));
-        if (sessions.isEmpty()) throw new SyncFailure("AUTH_REQUIRED", HttpStatus.UNAUTHORIZED);
-        return sessions.getFirst();
+        return requireCurrent(sessions);
     }
 
-    public UUID deviceId(String bearer) {
-        return jdbc.queryForObject("SELECT device_id FROM identity_sync.device_session WHERE access_hash=? AND NOT revoked AND access_expires_at > now()",
-                UUID.class, Secrets.hash(bearer));
+    SyncContract.CurrentSession lockCurrent(UUID account, String bearer) {
+        return requireCurrent(jdbc.query("SELECT id,device_id FROM identity_sync.device_session " +
+                        "WHERE account_id=? AND access_hash=? AND NOT revoked AND access_expires_at > clock_timestamp() FOR UPDATE",
+                (rows, index) -> new SyncContract.CurrentSession(rows.getObject(1, UUID.class), rows.getObject(2, UUID.class)),
+                account, Secrets.hash(bearer)));
+    }
+
+    private static SyncContract.CurrentSession requireCurrent(java.util.List<SyncContract.CurrentSession> sessions) {
+        if (sessions.isEmpty()) throw new SyncFailure("AUTH_REQUIRED", HttpStatus.UNAUTHORIZED);
+        return sessions.getFirst();
     }
 
     public long revoke(UUID account, UUID targetDevice, String key) {
