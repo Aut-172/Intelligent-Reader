@@ -33,7 +33,7 @@ class UserFacingFailure(message: String) : IOException(message)
 internal data class ImportTask(val id: String, val title: String, val markdown: Boolean, val error: String?, val canRetry: Boolean)
 internal data class ExportTask(val id: String, val count: Int, val state: String)
 internal data class ReadingDraft(val id: String, val documentId: String, val fingerprint: String, val title: String, val ordinal: Int)
-internal data class ProgressBindingScope(val sessionId: UUID, val deviceId: UUID)
+internal data class ProgressBindingScope(val sessionId: UUID, val deviceId: UUID, val gatewayOrigin: String = "")
 internal data class ReadingProgressBinding(val id: String, val documentId: String, val fingerprint: String, val scope: ProgressBindingScope)
 internal data class ReadingProgressPreview(val entityId: String, val documentVersionHash: String, val progressPercent: Int)
 
@@ -45,7 +45,7 @@ internal const val EXPORT_UNCERTAIN = "uncertain"
 
 class LocalLibrary internal constructor(
     private val context: Context, databaseName: String, private val storageRoot: File,
-) : SQLiteOpenHelper(context, databaseName, null, 6) {
+) : SQLiteOpenHelper(context, databaseName, null, 7) {
     constructor(context: Context) : this(context, "library.db", context.filesDir)
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -64,7 +64,7 @@ class LocalLibrary internal constructor(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..5 && newVersion == 6) { "Unsupported library schema: $oldVersion -> $newVersion" }
+        check(oldVersion in 1..6 && newVersion == 7) { "Unsupported library schema: $oldVersion -> $newVersion" }
         if (oldVersion == 1) db.execSQL(READING_POSITIONS_SCHEMA)
         if (oldVersion < 3) db.execSQL(IMPORT_TASKS_SCHEMA)
         if (oldVersion < 4) {
@@ -72,7 +72,8 @@ class LocalLibrary internal constructor(
             db.execSQL(EXPORT_TARGET_INDEX)
         }
         if (oldVersion < 5) db.execSQL(READING_DRAFTS_SCHEMA)
-        db.execSQL(PROGRESS_BINDINGS_SCHEMA)
+        if (oldVersion < 6) db.execSQL(PROGRESS_BINDINGS_SCHEMA)
+        else db.execSQL("ALTER TABLE reading_progress_bindings ADD COLUMN gateway_origin TEXT NOT NULL DEFAULT ''")
     }
 
     internal fun stageImport(uri: Uri): String {
@@ -526,6 +527,7 @@ class LocalLibrary internal constructor(
                     put("fingerprint", remoteVersionHash)
                     put("session_id", scope.sessionId.toString())
                     put("device_id", scope.deviceId.toString())
+                    put("gateway_origin", scope.gatewayOrigin)
                 })
                 ReadingProgressBinding(id, document.id, remoteVersionHash, scope)
             }
@@ -545,9 +547,18 @@ class LocalLibrary internal constructor(
 
     internal fun unbindReadingProgress(binding: ReadingProgressBinding): Boolean =
         writableDatabase.delete("reading_progress_bindings",
-            "id = ? AND document_id = ? AND fingerprint = ? AND session_id = ? AND device_id = ?",
+            "id = ? AND document_id = ? AND fingerprint = ? AND session_id = ? AND device_id = ? AND gateway_origin = ?",
             arrayOf(binding.id, binding.documentId, binding.fingerprint, binding.scope.sessionId.toString(),
-                binding.scope.deviceId.toString())) == 1
+                binding.scope.deviceId.toString(), binding.scope.gatewayOrigin)) == 1
+
+    internal fun unbindCurrentProgress(document: LocalDocument, scope: ProgressBindingScope): Boolean {
+        val database = readableDatabase
+        if (!database.hasVersion(document)) return false
+        val binding = database.progressBinding(document.id) ?: return false
+        if (binding.fingerprint != document.fingerprint ||
+            binding.scope !in listOf(scope, scope.copy(gatewayOrigin = ""))) return false
+        return unbindReadingProgress(binding)
+    }
 
     internal fun previewBoundReadingDraft(draftId: String, document: LocalDocument, binding: ReadingProgressBinding): ReadingProgressPreview {
         if (readingProgressBinding(document, binding.scope) != binding) throw UserFacingFailure("同步绑定已变化")
@@ -584,11 +595,11 @@ class LocalLibrary internal constructor(
     ).use { it.moveToFirst() }
 
     private fun SQLiteDatabase.progressBinding(documentId: String): ReadingProgressBinding? = rawQuery(
-        "SELECT id, fingerprint, session_id, device_id FROM reading_progress_bindings WHERE document_id = ?",
+        "SELECT id, fingerprint, session_id, device_id, gateway_origin FROM reading_progress_bindings WHERE document_id = ?",
         arrayOf(documentId),
     ).use { cursor ->
         if (!cursor.moveToFirst()) null else ReadingProgressBinding(cursor.getString(0), documentId, cursor.getString(1),
-            ProgressBindingScope(UUID.fromString(cursor.getString(2)), UUID.fromString(cursor.getString(3))))
+            ProgressBindingScope(UUID.fromString(cursor.getString(2)), UUID.fromString(cursor.getString(3)), cursor.getString(4)))
     }
 
     fun addNote(document: LocalDocument, ordinal: Int, body: String) {
@@ -633,7 +644,8 @@ class LocalLibrary internal constructor(
             document_id TEXT NOT NULL UNIQUE REFERENCES documents(id) ON DELETE CASCADE,
             fingerprint TEXT NOT NULL,
             session_id TEXT NOT NULL,
-            device_id TEXT NOT NULL
+            device_id TEXT NOT NULL,
+            gateway_origin TEXT NOT NULL DEFAULT ''
         )"""
         private const val EXPORT_TASKS_SCHEMA = """CREATE TABLE export_tasks (
             id TEXT NOT NULL PRIMARY KEY,

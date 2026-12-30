@@ -24,15 +24,20 @@ internal data class ProgressCredentialScope(
     val gatewayOrigin: String,
     val sessionId: String,
     val deviceId: String,
+    private val allowLoopbackLab: Boolean = false,
 ) {
     init {
         require(gatewayOrigin.length in 1..255) { "Invalid gateway origin" }
         val uri = try { URI(gatewayOrigin) } catch (_: Exception) { null }
-        require(uri != null && uri.scheme == "https" && uri.host != null &&
+        val validOrigin = uri != null && uri.host != null &&
             uri.userInfo == null && uri.rawPath.isNullOrEmpty() &&
             uri.rawQuery == null && uri.rawFragment == null &&
-            uri.port in -1..65535 && uri.port != 0 &&
-            uri.toASCIIString() == "https://${uri.host.lowercase()}${if (uri.port == -1) "" else ":${uri.port}"}") {
+            uri.port in -1..65535 && uri.port != 0
+        require(validOrigin && uri != null && (if (allowLoopbackLab) {
+            uri.port > 0 && gatewayOrigin == "http://127.0.0.1:${uri.port}"
+        } else {
+            gatewayOrigin == "https://${uri.host.lowercase()}${if (uri.port == -1) "" else ":${uri.port}"}"
+        })) {
             "Expected a canonical HTTPS gateway origin"
         }
         require(isCanonicalUuid(sessionId) && isCanonicalUuid(deviceId)) { "Invalid session or device ID" }
@@ -40,6 +45,11 @@ internal data class ProgressCredentialScope(
 
     private fun isCanonicalUuid(value: String): Boolean =
         try { UUID.fromString(value).toString() == value } catch (_: IllegalArgumentException) { false }
+
+    companion object {
+        fun loopbackLab(origin: String, sessionId: String, deviceId: String): ProgressCredentialScope =
+            ProgressCredentialScope(origin, sessionId, deviceId, allowLoopbackLab = true)
+    }
 }
 
 internal class ProgressCredentialStore(

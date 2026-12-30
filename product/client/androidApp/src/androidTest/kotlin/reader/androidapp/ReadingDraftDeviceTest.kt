@@ -69,7 +69,7 @@ class ReadingDraftDeviceTest {
         }
     }
 
-    @Test fun v4ToV6KeepsExportNotesPositionAndDocument() {
+    @Test fun v4ToV7KeepsExportNotesPositionAndDocument() {
         val documentId = UUID.randomUUID().toString()
         val exportId = UUID.randomUUID().toString()
         val document = LocalDocument(documentId, "Existing", false, "existing-fingerprint")
@@ -89,7 +89,7 @@ class ReadingDraftDeviceTest {
             previous.version = 4
         }
         library().use { upgraded ->
-            assertEquals(6, upgraded.writableDatabase.version)
+            assertEquals(7, upgraded.writableDatabase.version)
             assertEquals(listOf(document), upgraded.documents())
             assertEquals(listOf(LocalNote(0, "Fixture note")), upgraded.notes(document))
             assertEquals(0, upgraded.readingPosition(document))
@@ -150,7 +150,7 @@ class ReadingDraftDeviceTest {
         File(storageRoot, "documents/$id.txt").writeText("Different text")
         library().use { library ->
             val document = library.documents().single()
-            assertEquals(6, library.writableDatabase.version)
+            assertEquals(7, library.writableDatabase.version)
             assertEquals(id, library.readingDrafts().single().documentId)
             assertThrows(UserFacingFailure::class.java) { library.bindReadingProgress(document, document.fingerprint, scope) }
             assertNull(library.readingProgressBinding(document, scope))

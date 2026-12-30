@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private lateinit var library: LocalLibrary
+    private var progressLabPanel: ProgressLabPanel? = null
     private lateinit var scheduler: WorkManager
     private lateinit var importWork: LiveData<List<WorkInfo>>
     private lateinit var exportWork: LiveData<List<WorkInfo>>
@@ -96,6 +97,13 @@ class MainActivity : Activity() {
         exportQueue = column(content)
         content.addView(label("阅读进度本机草稿（未绑定，不会联网）"))
         content.addView(button("查看本机待发草稿") { refreshReadingDrafts() })
+        if (BuildConfig.ENABLE_SYNC_LAB) {
+            progressLabPanel = ProgressLabPanel(this, ProgressLabCoordinator(applicationContext), {
+                val document = current
+                val ordinal = selectedOrdinal
+                if (openingDocument || document == null || ordinal == null) null else document to ordinal
+            }, ::refreshShelf).also { panel -> content.addView(panel.view()) }
+        }
         readingDraftQueue = column(content)
         content.addView(label("文档库"))
         shelf = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -717,6 +725,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        progressLabPanel?.close()
         worker.execute { library.close() }
         worker.shutdown()
         super.onDestroy()

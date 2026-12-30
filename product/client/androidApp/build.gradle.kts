@@ -15,7 +15,23 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("boolean", "ENABLE_SYNC_LAB", "false")
     }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    buildTypes {
+        create("syncLab") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".synclab"
+            matchingFallbacks += listOf("debug")
+            buildConfigField("boolean", "ENABLE_SYNC_LAB", "true")
+        }
+    }
+
+    if (providers.gradleProperty("syncLabTest").isPresent) testBuildType = "syncLab"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

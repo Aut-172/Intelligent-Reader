@@ -135,7 +135,7 @@ class LocalExportDeviceTest {
         }
 
         val exportId = library().use { upgraded ->
-            assertEquals(6, upgraded.writableDatabase.version)
+            assertEquals(7, upgraded.writableDatabase.version)
             assertEquals(listOf(document), upgraded.documents())
             assertTrue(upgraded.blocks(document).any { it.text == "Existing text" })
             assertEquals(listOf(LocalNote(0, "Fixture note")), upgraded.notes(document))
