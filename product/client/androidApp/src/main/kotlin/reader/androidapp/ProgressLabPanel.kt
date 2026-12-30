@@ -41,6 +41,11 @@ internal class ProgressLabPanel(
                 }
             }
         })
+        addView(button("查看远端进度（只读）") {
+            selected { document, _ ->
+                run { coordinator.previewRemote(activeScope(), document) }
+            }
+        })
         addView(button("准备当前段落进度") {
             selected { document, ordinal ->
                 confirm("确认把当前段落的进度加入测试队列；本步骤只读取远端状态，不上传。") {

@@ -5,6 +5,7 @@ import java.net.URI
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
+import reader.core.ReadingProgressContract
 
 internal class ProgressLabCoordinator(
     private val library: LocalLibrary,
@@ -32,6 +33,22 @@ internal class ProgressLabCoordinator(
         requireSample(document)
         gateway(scope).validateSession()
         library.bindReadingProgress(document, document.fingerprint, scope.bindingScope())
+    }
+
+    fun previewRemote(scope: ProgressCredentialScope, document: LocalDocument): String {
+        requireSample(document)
+        val binding = library.readingProgressBinding(document, scope.bindingScope())
+            ?: throw UserFacingFailure("请先绑定当前文档版本")
+        val remote = gateway(scope)
+        remote.validateSession()
+        val current = snapshot(remote, ReadingProgressContract.entityId(binding.fingerprint))
+        if (library.readingProgressBinding(document, scope.bindingScope()) != binding) {
+            throw UserFacingFailure("同步绑定已变化，请重新查看")
+        }
+        val progress = current.progress ?: return "远端尚无该版本进度；本机阅读位置未改变"
+        if (progress.deleted) return "远端版本进度已删除；本机阅读位置未改变"
+        if (progress.version != binding.fingerprint) return "远端版本与本机绑定版本不一致；未使用远端进度"
+        return "远端进度 ${progress.percent}%（修订 ${progress.revision}）；仅供查看，本机阅读位置未改变"
     }
 
     fun queue(scope: ProgressCredentialScope, document: LocalDocument, ordinal: Int): ProgressOutboxItem {

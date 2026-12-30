@@ -7,6 +7,7 @@ param(
     [string]$Maven = 'mvn',
     [string]$AppApk,
     [string]$TestApk,
+    [switch]$CrossPlatform,
     [string]$FixtureRoot = [IO.Path]::GetTempPath()
 )
 
@@ -23,6 +24,34 @@ function Invoke-Adb {
     return $output
 }
 
+function Invoke-WindowsPhase {
+    param([string]$Phase, [hashtable]$Settings)
+    $qualifiedClass = 'reader.windows.sync.RealAndroidWindowsProgressSyncTest'
+    $previous = @{}
+    $Settings['IR_CROSS_SYNC_PHASE'] = $Phase
+    foreach ($name in $Settings.Keys) {
+        $previous[$name] = [Environment]::GetEnvironmentVariable($name)
+        [Environment]::SetEnvironmentVariable($name, $Settings[$name])
+    }
+    Push-Location -LiteralPath $repo
+    try {
+        $null = @(& $gradlePath -p product/client @GradleOptions ':windowsApp:test' --tests $qualifiedClass --rerun 2>&1)
+        if ($LASTEXITCODE -ne 0) { throw "Windows sync phase $Phase failed; output withheld to protect fixture credentials." }
+        $report = Join-Path $repo "product/client/windowsApp/build/test-results/test/TEST-$qualifiedClass.xml"
+        [xml]$result = Get-Content -LiteralPath $report -Raw
+        if ($result.testsuite.tests -ne '1' -or $result.testsuite.skipped -ne '0' -or
+            $result.testsuite.failures -ne '0' -or $result.testsuite.errors -ne '0') {
+            throw "Windows sync phase $Phase did not execute exactly one successful test."
+        }
+        Write-Host "Windows sync phase ${Phase}: OK."
+    } finally {
+        Pop-Location
+        foreach ($name in $previous.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $previous[$name])
+        }
+    }
+}
+
 if (([bool]$AppApk) -ne ([bool]$TestApk)) {
     throw 'Provide both -AppApk and -TestApk, or neither to build the syncLab APKs.'
 }
@@ -32,8 +61,10 @@ if ((@((Invoke-Adb @('get-state')) | ForEach-Object { "$_".Trim() }) -join '') -
 $emulatorFlag = @(Invoke-Adb @('shell', 'getprop', 'ro.kernel.qemu')) -join ''
 if ($emulatorFlag.Trim() -ne '1') { throw 'Refusing to run on a non-emulator device.' }
 
-if (!$AppApk) {
+if (!$AppApk -or $CrossPlatform) {
     $gradlePath = (Get-Command -CommandType Application $Gradle | Select-Object -First 1).Source
+}
+if (!$AppApk) {
     Push-Location -LiteralPath $repo
     try {
         $null = @(& $gradlePath -p product/client -Pandroid -PsyncLabTest @GradleOptions ':androidApp:assembleSyncLab' ':androidApp:assembleSyncLabAndroidTest' 2>&1)
@@ -96,24 +127,45 @@ try {
     $null = Invoke-Adb @('install', '-r', $AppApk)
     $null = Invoke-Adb @('install', '-r', $TestApk)
 
+    $testClass = 'reader.androidapp.ProgressLabRoundTripDeviceTest'
+    $android = $credentials.first
+    $testArguments = @('-e', 'observerSessionId', $credentials.second.sessionId,
+        '-e', 'observerDeviceId', $credentials.second.deviceId,
+        '-e', 'observerAccessToken', $credentials.second.accessToken)
+    if ($CrossPlatform) {
+        $testClass = 'reader.androidapp.CrossPlatformProgressSyncDeviceTest'
+        $android = $credentials.second
+        $sampleId = [Guid]::NewGuid().ToString()
+        $testArguments = @('-e', 'sampleId', $sampleId)
+        $windowsSettings = @{
+            IR_CROSS_SYNC_URL = $credentials.origin
+            IR_CROSS_SYNC_SESSION_ID = $credentials.first.sessionId
+            IR_CROSS_SYNC_DEVICE_ID = $credentials.first.deviceId
+            IR_CROSS_SYNC_ACCESS_TOKEN = $credentials.first.accessToken
+            IR_CROSS_SYNC_SAMPLE_ID = $sampleId
+            IR_CROSS_SYNC_DIR = $fixture
+        }
+        Invoke-WindowsPhase -Phase 'windows-seed' -Settings $windowsSettings
+    }
+
     $instrumentation = @(& $adbPath -s $EmulatorSerial shell am instrument -w -r `
-        -e class reader.androidapp.ProgressLabRoundTripDeviceTest `
+        -e class $testClass `
         -e origin $credentials.origin `
-        -e sessionId $credentials.first.sessionId `
-        -e deviceId $credentials.first.deviceId `
-        -e accessToken $credentials.first.accessToken `
-        -e observerSessionId $credentials.second.sessionId `
-        -e observerDeviceId $credentials.second.deviceId `
-        -e observerAccessToken $credentials.second.accessToken `
+        -e sessionId $android.sessionId `
+        -e deviceId $android.deviceId `
+        -e accessToken $android.accessToken @testArguments `
         reader.androidapp.synclab.test/androidx.test.runner.AndroidJUnitRunner 2>&1)
     $instrumentationExit = $LASTEXITCODE
     $result = ($instrumentation | ForEach-Object { "$_" }) -join "`n"
     $testCount = [regex]::Match($result, '(?m)^OK \(([1-9][0-9]*) tests?\)\s*$')
     if ($instrumentationExit -ne 0 -or !$testCount.Success -or
         $result -notmatch '(?m)^INSTRUMENTATION_CODE: -1\s*$' -or
-        $result -notmatch '(?m)^INSTRUMENTATION_STATUS: class=reader\.androidapp\.ProgressLabRoundTripDeviceTest\s*$') {
+        $result -notmatch ('(?m)^INSTRUMENTATION_STATUS: class=' + [regex]::Escape($testClass) + '\s*$') -or
+        $result -match '(?m)^INSTRUMENTATION_STATUS_CODE: -[1-9][0-9]*\s*$') {
         throw 'Android instrumentation did not report a successful test run; output withheld to protect fixture credentials.'
     }
+
+    if ($CrossPlatform) { Invoke-WindowsPhase -Phase 'windows-confirm' -Settings $windowsSettings }
 
     [IO.File]::WriteAllText((Join-Path $fixture 'done.tmp'), 'passed')
     Move-Item -LiteralPath (Join-Path $fixture 'done.tmp') -Destination $done
@@ -136,7 +188,13 @@ finally {
         $null = Receive-Job -Job $server -ErrorAction SilentlyContinue
         Remove-Job -Job $server -Force
     }
-    foreach ($name in 'ready.tmp', 'ready.json', 'done.tmp', 'done') {
+    $files = @('ready.tmp', 'ready.json', 'done.tmp', 'done')
+    if ($CrossPlatform -and $sampleId) {
+        $files += @('windows.sqlite', 'windows.sqlite-shm', 'windows.sqlite-wal', 'windows.sqlite-journal',
+            'windows-seed.json', 'windows-seed.json.tmp', 'windows-confirm.json', 'windows-confirm.json.tmp',
+            "reader-sync-example-$sampleId.txt")
+    }
+    foreach ($name in $files) {
         $path = Join-Path $fixture $name
         if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path }
     }
