@@ -148,6 +148,9 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             return control
         }
         button("Import") { chooseImport() }
+        if (offlineDemo && demoReadingSamples(System.getProperty("jpackage.app-path")).isNotEmpty()) {
+            button("载入语义演示样例") { importDemoReadingSamples() }
+        }
         button("Refresh") { refresh() }
         button("Read document") { selected()?.let(::read) }
         button("Retry parsing", actions) { retryParsing() }
@@ -727,6 +730,23 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             processPending(library)
             imported.id to library.documents()
         }.then { (importedId, results) -> showDocuments(results, importedId) }
+    }
+
+    private fun importDemoReadingSamples() {
+        if (!offlineDemo) return
+        val samples = demoReadingSamples(System.getProperty("jpackage.app-path"))
+        if (samples.isEmpty()) {
+            status.text = "缺少演示样例，请完整解压便携包。"
+            return
+        }
+        load { library ->
+            val imported = samples.map { library.import(it) }
+            processPending(library)
+            imported.first().id to library.documents()
+        }.then { (firstId, results) ->
+            searchAll.isSelected = true
+            showDocuments(results, firstId)
+        }
     }
 
     private fun showSearchResults(hits: List<SearchHit>, phrase: String) {
