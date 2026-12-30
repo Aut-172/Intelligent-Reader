@@ -1,5 +1,6 @@
 package reader.androidapp
 
+import android.content.Context
 import android.net.Uri
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -62,6 +63,46 @@ class LocalExportDeviceTest {
             assertEquals(EXPORT_UNCERTAIN, library.exportTasks().first { it.id == first }.state)
             assertTrue(library.discardExport(first))
             assertTrue(library.setExportTarget(second, destination))
+        }
+    }
+
+    @Test fun v3UpgradeKeepsLibraryAndPendingImportAndStagesExport() {
+        val documentId = UUID.randomUUID().toString()
+        val pendingId = UUID.randomUUID().toString()
+        val document = LocalDocument(documentId, "Existing", false, "existing-fingerprint")
+        val snapshots = File(storageRoot, "documents").apply { assertTrue(mkdirs()) }
+        File(snapshots, "$documentId.txt").writeText("Existing text")
+        File(snapshots, "$pendingId.txt").writeText("Pending text")
+        context.openOrCreateDatabase(databaseName, Context.MODE_PRIVATE, null).use { previous ->
+            previous.execSQL("CREATE TABLE documents (id TEXT PRIMARY KEY, title TEXT NOT NULL, markdown INTEGER NOT NULL, fingerprint TEXT NOT NULL, created_at INTEGER NOT NULL)")
+            previous.execSQL("CREATE TABLE notes (id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id), ordinal INTEGER NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
+            previous.execSQL("CREATE TABLE reading_positions (document_id TEXT NOT NULL PRIMARY KEY REFERENCES documents(id), fingerprint TEXT NOT NULL, ordinal INTEGER NOT NULL CHECK (ordinal >= 0))")
+            previous.execSQL("CREATE TABLE import_tasks (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, markdown INTEGER NOT NULL, created_at INTEGER NOT NULL, error TEXT)")
+            previous.execSQL("INSERT INTO documents VALUES (?, 'Existing', 0, 'existing-fingerprint', 1)", arrayOf(documentId))
+            previous.execSQL("INSERT INTO notes VALUES ('note', ?, 0, 'Fixture note', 1)", arrayOf(documentId))
+            previous.execSQL("INSERT INTO reading_positions VALUES (?, 'existing-fingerprint', 0)", arrayOf(documentId))
+            previous.execSQL("INSERT INTO import_tasks VALUES (?, 'Pending.txt', 0, 2, NULL)", arrayOf(pendingId))
+            previous.version = 3
+        }
+
+        val exportId = library().use { upgraded ->
+            assertEquals(4, upgraded.writableDatabase.version)
+            assertEquals(listOf(document), upgraded.documents())
+            assertTrue(upgraded.blocks(document).any { it.text == "Existing text" })
+            assertEquals(listOf(LocalNote(0, "Fixture note")), upgraded.notes(document))
+            assertEquals(0, upgraded.readingPosition(document))
+            assertEquals(pendingId, upgraded.importTasks().single().id)
+            assertEquals("Pending.txt", upgraded.importTasks().single().title)
+            assertEquals("Pending text", File(snapshots, "$pendingId.txt").readText())
+            upgraded.stageExport(documentId)
+        }
+        library().use { reopened ->
+            assertEquals(listOf(document), reopened.documents())
+            assertEquals(listOf(LocalNote(0, "Fixture note")), reopened.notes(document))
+            assertEquals(0, reopened.readingPosition(document))
+            assertEquals(pendingId, reopened.importTasks().single().id)
+            assertEquals(ExportTask(exportId, 1, EXPORT_AWAITING), reopened.exportTasks().single())
+            assertTrue(File(storageRoot, "exports/$exportId.md").readText().contains("Fixture note"))
         }
     }
 }
