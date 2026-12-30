@@ -98,6 +98,12 @@ Windows 收到 `503 SYNC_UNAVAILABLE` 时，不把操作标成冲突，不改游
 
 双实例回归使用两个独立 SQLite 库与内存测试网关验证冲突、显式重排、拉取收敛和删除传播；不修改两边本机阅读位置（PV-W34）。该结果不替代真实 HTTP 网关、PostgreSQL 或部署环境的双客户端联调。
 
+环回双客户端联调（PV-W35）用两个独立 SQLite 库访问随机端口的 Spring Boot 服务及独立嵌入式 PostgreSQL。验证合成进度的幂等重放、修订冲突与显式重排、拉取收敛、墓碑传播及本地阅读位置隔离，不使用生产帐户或数据库。默认 CI 不启动此联调；从仓库根目录开两个 PowerShell 窗口，在两边设置 `READER_SYNC_FIXTURE_DIR` 为同一个新建空白私有目录的绝对路径：
+
+1. 服务端运行 `mvn -B -f product/server/pom.xml '-Dtest=TwoClientSyncFixtureTest' test`。
+2. 看到该目录出现 `ready.json` 后，三分钟内运行 `gradle -p product/client :windowsApp:test --tests reader.windows.sync.RealHttpTwoClientProgressSyncTest --rerun`。
+3. 两条命令均须通过。服务端退出时删除合成会话文件；每轮使用新目录，不复制或分享会话文件。临时数据库不代表生产部署、真实设备撤权或长期离线同步已验收。
+
 普通 `sync pull` 每次拉取一页；SQLite V3 分开保存服务端最新修订与本机已消费修订。页内、跨页缺号或重复、有变更但游标未变、尚未追平却返回空页都会拒绝整页。SQLite V2 升级后首次拉取从零重新校验，旧快照和队列保留，旧事件不会覆盖已观察到的新修订（PV-W20）。
 
 ## Android 验证
@@ -120,6 +126,8 @@ Android 单元测试与 debug APK 编译已在本机验证，产物位于 `clien
 
 在 Android 15（API 35）及以上，点「读取本页文字（按需）」可从隔离渲染进程提取已显示页面的原生文字，最多返回 4,096 个 UTF-16 码元。无可提取文字时明确提示，旧版系统保留图片预览；文字不保存、不联网、不做 OCR 或索引（PV-A31）。
 
+同一页面也可输入待查原生文字并点「本页定位」（PV-A32）：隔离进程返回有限的页内匹配框，客户端按实际位图和显示比例高亮，重复点击跳转到下一处，切页清除位置。API 31–34 保留图片预览；该功能不做 OCR、跨页搜索、引用锚点持久化或索引。
+
 PDF 成功显示后，可输入 `1` 到总页数之间的页码并点「跳转到页」。越界输入不改变当前页；渲染期间禁用跳转，私有副本仅在成功显示目标页后更新续读位置（PV-A26）。
 
 笔记导出使用 SQLite V4 的持久队列：先保存私有 Markdown 快照，再选择具有持久写入授权的 SAF 目标；WorkManager 交付，结果不确定时不自动重写目标。新版流程的本地快照与不确定写入状态已在 API 34 模拟器通过；真实 SAF 选择、目标写入和中断恢复仍待设备验收（PV-A21）。
@@ -136,6 +144,15 @@ Android 书架可输入标题片段筛选本地 TXT / Markdown。清空输入恢
 
 双端测试复用 5 篇合成文档、15 个段落和 9 个查询的中文精确检索基准（PV-C05）；检查文档与段落命中，Android 还检查原文 UTF-16 偏移。该基准不比较排序、跨文档扫描的资源消耗或语义检索收益。
 
+可选资源测量（PV-C06）复用相同夹具，设置 `$env:READER_CHINESE_SEARCH_MEASURE='1'` 后运行：
+
+```powershell
+gradle -p product/client :windowsApp:test --tests reader.windows.local.ChineseSearchReferenceTest --rerun --info
+gradle -p product/client -Pandroid :androidApp:testDebugUnitTest --tests reader.androidapp.ChineseSearchReferenceTest --rerun --info
+```
+
+默认热身 3 次、采样 10 次，可用 `READER_CHINESE_SEARCH_WARMUPS`、`READER_CHINESE_SEARCH_SAMPLES` 调整。`CHINESE_SEARCH_MEASURE` 记录分阶段耗时、已用 JVM 堆快照和命中计数。Windows 测新 SQLite 库导入、解析、FTS5 建索引及查询；Android 在宿主 JVM 测内存块准备及逐文档扫描。堆快照不是峰值，两种口径不作性能排名，不设置合格阈值，也不代表真机或真实语料表现。
+
 ## 持续集成
 
 GitHub Actions 的 [Product CI](../.github/workflows/ci.yml) 在 `main` 的推送和拉取请求中并行运行服务端 Maven `verify`、Windows 与共享核心 Gradle 测试及分发构建、Android 单测/lint/应用与测试 APK 构建。CI 不连接设备、调用真实模型或部署；自动构建测试 APK 不等于通过设备验收。
@@ -144,7 +161,7 @@ GitHub Actions 的 [Product CI](../.github/workflows/ci.yml) 在 `main` 的推�
 
 ## 一期后续验收门槛
 
-1. **文档与检索**：继续验收 Android PDF 私有导入的真实设备与文件提供方、OCR、定位坐标，以及双端中文金标和资源门槛。Android 仅支持可信本地 PDF，私有副本不参与索引。Windows OCR 只补足无文本 PDF 页面，不提供图形预览；Windows 已验证全文与向量候选的排序融合，接收显式嵌入的索引原型可选用独立 SQLite 文件保存，未接入真实嵌入模型、自动建索引、默认检索或问答。 合成中文夹具验证内存索引与 SQLite 重开后的排序和指标一致（PV-W21），不代表真实语义收益。
+1. **文档与检索**：继续验收 Android PDF 私有导入的真实设备与文件提供方、OCR 与跨端引用锚点，以及双端中文金标和资源门槛。API 35 模拟器已验证当前页原生文字定位；Android 私有 PDF 不参与索引。Windows OCR 只补足无文本 PDF 页面，不提供图形预览；Windows 已验证全文与向量候选的排序融合，接收显式嵌入的索引原型可选用独立 SQLite 文件保存，未接入真实嵌入模型、自动建索引、默认检索或问答。合成中文夹具验证内存索引与 SQLite 重开后的排序和指标一致（PV-W21），不代表真实语义收益。
 2. **双端持久任务与同步**：Android 持久导入和笔记导出已接入；新版导出仍需验证真实 SAF 提供方、数据库覆盖升级和写入中断。Android 同步和系统凭据存储尚未接入。继续完善本地事务 outbox、冲突副本、撤权、同步重放和长期离线重基；按批准的 tombstone 保留策略验证删除。不得把服务端当前的冲突拒绝当作完整冲突处理。
 3. **模型与问答**：按[开发决策 RD-06](../docs/开发追踪/01-产品开发决策记录.md#rd-06专用项目核验与真实试点放行)核对首选专用项目的固定版本、实际计费、数据政策与授权，再接入真实模型；当前只有演示问答和环回试点验证，真实弱网与引用评测仍待验收。
 4. **部署与安全**：确认正式账户、TLS 终止、限速、密钥轮换、数据库角色隔离、内容无关日志及保留策略；验证真实部署、设备与升级矩阵。当前未达到生产上线或一期全量验收。
