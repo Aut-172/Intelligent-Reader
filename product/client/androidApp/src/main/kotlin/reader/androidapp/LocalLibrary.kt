@@ -16,6 +16,9 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.UUID
 import reader.core.ReadingProgressContract
+import reader.core.ShortNoteAnchor
+import reader.core.ShortNoteContract
+import reader.core.ShortNoteUpsert
 import reader.core.TextBlock
 import reader.core.TextParser
 
@@ -227,7 +230,7 @@ class LocalLibrary internal constructor(
     fun blocks(document: LocalDocument): List<TextBlock> {
         val file = snapshot(document.id)
         if (!file.isFile) throw UserFacingFailure("本地文件丢失，请重新导入")
-        return TextParser.parse(file.readText(Charsets.UTF_8).removePrefix("\uFEFF"), document.markdown)
+        return TextParser.parse(file.readText(Charsets.UTF_8), document.markdown)
     }
 
     fun searchDocuments(query: String): DocumentSearchResult {
@@ -263,7 +266,7 @@ class LocalLibrary internal constructor(
                 }
                 remainingBytes -= bytes.size
                 scanned++
-                val blocks = TextParser.parse(bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF"), document.markdown)
+                val blocks = TextParser.parse(bytes.toString(Charsets.UTF_8), document.markdown)
                 hits += LocalSearch.find(blocks.map { SearchBlock(it.ordinal, it.text) }, needle, MAX_SEARCH_HITS - hits.size)
                     .map { DocumentSearchHit(document, it) }
             } catch (_: IOException) {
@@ -297,6 +300,24 @@ class LocalLibrary internal constructor(
         arrayOf(id, document.id, document.fingerprint),
     ).use { cursor ->
         if (cursor.moveToFirst()) EditableNote(cursor.getString(0), cursor.getInt(1), cursor.getString(2)) else null
+    }
+
+    internal fun shortNoteUpsert(document: LocalDocument, note: EditableNote): ShortNoteUpsert? {
+        if (!readableDatabase.hasVersion(document) || currentNote(document, note.id) != note) return null
+        val blocks = verifiedShortNoteBlocks(document) ?: return null
+        return LocalShortNoteAdapter.upsert(document, note, blocks)
+    }
+
+    internal fun attachedShortNoteBlock(document: LocalDocument, anchor: ShortNoteAnchor): TextBlock? =
+        verifiedShortNoteBlocks(document)?.let { LocalShortNoteAdapter.match(document, anchor, it) }
+
+    internal fun attachedShortNoteBlock(document: LocalDocument, schemaVersion: Int, payload: Map<String, Any?>): TextBlock? =
+        ShortNoteContract.parseUpsert(schemaVersion, payload)?.let { attachedShortNoteBlock(document, it.anchor) }
+
+    private fun verifiedShortNoteBlocks(document: LocalDocument): List<TextBlock>? {
+        if (!readableDatabase.hasVersion(document)) return null
+        val bytes = try { progressSnapshot(document) } catch (_: IOException) { return null }
+        return TextParser.parse(bytes.toString(Charsets.UTF_8), document.markdown)
     }
 
     internal fun editableNotes(document: LocalDocument, ordinal: Int): List<EditableNote> = readableDatabase.rawQuery(
@@ -563,7 +584,7 @@ class LocalLibrary internal constructor(
     internal fun previewBoundReadingDraft(draftId: String, document: LocalDocument, binding: ReadingProgressBinding): ReadingProgressPreview {
         if (readingProgressBinding(document, binding.scope) != binding) throw UserFacingFailure("同步绑定已变化")
         val bytes = progressSnapshot(document)
-        val blocks = TextParser.parse(bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF"), document.markdown)
+        val blocks = TextParser.parse(bytes.toString(Charsets.UTF_8), document.markdown)
         val ordinal = readableDatabase.rawQuery(
             "SELECT r.ordinal FROM reading_drafts r JOIN reading_progress_bindings b " +
                 "ON b.document_id = r.document_id AND b.fingerprint = r.fingerprint " +

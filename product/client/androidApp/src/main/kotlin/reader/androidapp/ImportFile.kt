@@ -46,7 +46,7 @@ internal fun validatedImportFingerprint(bytes: ByteArray, markdown: Boolean): St
         Charsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
-            .decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
+            .decode(ByteBuffer.wrap(bytes)).toString()
     } catch (_: CharacterCodingException) {
         throw UserFacingFailure(INVALID_UTF8_IMPORT_SNAPSHOT)
     }

@@ -7,6 +7,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import reader.core.TextParser
 
 class ImportFileTest {
     @Test fun missingSnapshotIsActionableButOtherIoCanRetry() {
@@ -48,5 +49,14 @@ class ImportFileTest {
         assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             validatedImportFingerprint("abc".toByteArray(), markdown = false))
         assertEquals(64, validatedImportFingerprint("\uFEFF# Heading\nText".toByteArray(), markdown = true).length)
+    }
+
+    @Test fun doubleBomLeavesOneMarkerForTheSharedParser() {
+        val raw = "\uFEFF\uFEFF# Heading\n\nSecond"
+        assertEquals(64, validatedImportFingerprint(raw.toByteArray(), markdown = true).length)
+        val blocks = TextParser.parse(raw, markdown = true)
+        assertEquals(null, blocks[0].heading)
+        assertEquals("\uFEFF# Heading", blocks[0].text)
+        assertEquals(1, blocks[1].ordinal)
     }
 }
