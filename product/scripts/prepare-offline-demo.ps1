@@ -4,6 +4,8 @@ param(
     [Parameter(ParameterSetName = 'Development')]
     [string]$InstallDirectory = (Join-Path $PSScriptRoot '../client/windowsApp/build/install/windowsApp'),
     [Parameter(Mandatory = $true, ParameterSetName = 'Native')][string]$WindowsAppImage,
+    [Parameter(ParameterSetName = 'Native')][string]$SemanticModelDirectory,
+    [string]$SyntheticScan,
     [string]$AndroidApk = (Join-Path $PSScriptRoot '../client/androidApp/build/outputs/apk/debug/androidApp-debug.apk')
 )
 
@@ -13,6 +15,16 @@ if (!(Test-Path -LiteralPath $destinationRoot -PathType Container)) { throw 'Out
 $native = $PSCmdlet.ParameterSetName -eq 'Native'
 $windows = (Resolve-Path -LiteralPath $(if ($native) { $WindowsAppImage } else { $InstallDirectory })).Path
 $apk = (Resolve-Path -LiteralPath $AndroidApk).Path
+$model = if ($SemanticModelDirectory) { (Resolve-Path -LiteralPath $SemanticModelDirectory).Path } else { $null }
+$scan = if ($SyntheticScan) { (Resolve-Path -LiteralPath $SyntheticScan).Path } else { $null }
+if ($model) {
+    foreach ($asset in 'model.onnx', 'tokenizer.json') {
+        if (!(Test-Path -LiteralPath (Join-Path $model $asset) -PathType Leaf)) { throw "Semantic assets missing $asset." }
+    }
+}
+if ($scan -and ([IO.Path]::GetExtension($scan) -ne '.pdf' -or !(Test-Path -LiteralPath $scan -PathType Leaf))) {
+    throw 'SyntheticScan must point to an existing PDF sample.'
+}
 if ($native) {
     foreach ($required in 'IntelligentReader.exe', 'IntelligentReaderDemo.exe', 'runtime/bin/server/jvm.dll') {
         if (!(Test-Path -LiteralPath (Join-Path $windows $required) -PathType Leaf)) { throw "Native Windows image missing $required." }
@@ -35,6 +47,14 @@ foreach ($sample in 'reader-course-sample.md', 'reader-lab-battery.md', 'reader-
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../demo/$sample") -Destination (Join-Path $package "demo/$sample") -ErrorAction Stop
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../demo/README.md') -Destination (Join-Path $package 'demo/README.md') -ErrorAction Stop
+if ($scan) { Copy-Item -LiteralPath $scan -Destination (Join-Path $package 'demo/synthetic-scan.pdf') -ErrorAction Stop }
+if ($model) {
+    $modelOut = Join-Path $package 'windowsApp/app/semantic-model'
+    New-Item -ItemType Directory -Force -Path $modelOut | Out-Null
+    foreach ($asset in 'model.onnx', 'tokenizer.json') {
+        Copy-Item -LiteralPath (Join-Path $model $asset) -Destination $modelOut -ErrorAction Stop
+    }
+}
 if (!$native) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'launch-offline-demo.ps1') -Destination (Join-Path $package 'launch-offline-demo.ps1') -ErrorAction Stop
 }
