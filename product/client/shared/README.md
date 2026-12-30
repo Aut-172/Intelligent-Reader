@@ -8,3 +8,9 @@
 Invalid hashes throw `IllegalArgumentException("INVALID_VERSION_HASH")`. `total <= 0`, `ordinal < 0`, and `ordinal >= total` throw `IllegalArgumentException("INVALID_READING_POSITION")`. No progress value is defined for an empty document or a missing/out-of-range position. The mapping does not write state, send sync requests, or wire itself into either client; callers opt in after integration.
 
 The contract lives in `commonMain`; the UUID primitive uses the Java platform API in `jvmMain` and `androidMain`. Both shared build variants expose the same API.
+
+## RD-09 short notes
+
+`reader.core.ShortNoteContract` accepts only schema V2 upsert payloads with exactly `documentVersionHash`, `text`, `anchorProfile`, and `anchorOrdinal`. The profile is `TEXT_V1` or `MARKDOWN_V1`; the hash is 64 lowercase hex digits, the ordinal is nonnegative, and nonblank text has at most 500 Unicode code points. `ShortNoteUpsert.payload()` emits these four wire fields. `parseUpsert(2, payload)` returns null for malformed or legacy V1 payloads rather than inventing an anchor.
+
+`parseConflict(2, payload)` additionally requires `originalNoteId`, `baseRevision`, `sourceDeviceId`, `clientCreatedAt`, and `createdAt`, preserving the rejected note and its provenance. `matchUpsertBlock` and `matchConflictBlock` parse the schema and payload before matching, so V1 cannot attach. `matchBlock(anchor, localVersionHash, localProfile, blocks)` returns a block only when the digest and profile match exactly and one existing block has that ordinal; otherwise the note remains unattached. Neither parser reads local paths or content, and neither mutates a document.
