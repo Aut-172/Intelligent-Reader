@@ -4,7 +4,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.graphics.Color
+import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -16,6 +18,8 @@ import android.text.SpannableString
 import android.text.TextWatcher
 import android.text.style.BackgroundColorSpan
 import android.view.ViewGroup
+import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -51,6 +55,13 @@ class MainActivity : Activity() {
     private lateinit var pageLabel: TextView
     private lateinit var selection: TextView
     private lateinit var contentScroll: ScrollView
+    private lateinit var shelfSection: LinearLayout
+    private lateinit var readingSection: LinearLayout
+    private lateinit var searchSection: LinearLayout
+    private lateinit var toolsSection: LinearLayout
+    private lateinit var shelfTab: Button
+    private lateinit var readingTab: Button
+    private lateinit var searchTab: Button
     private lateinit var noteList: LinearLayout
     private lateinit var noteIndex: LinearLayout
     private lateinit var outline: LinearLayout
@@ -80,33 +91,23 @@ class MainActivity : Activity() {
         scheduler = WorkManager.getInstance(applicationContext)
         importWork = scheduler.getWorkInfosByTagLiveData(IMPORT_WORK_TAG)
         exportWork = scheduler.getWorkInfosByTagLiveData(EXPORT_WORK_TAG)
+        window.statusBarColor = getColor(R.color.paper)
+        window.navigationBarColor = getColor(R.color.surface)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(16, 16, 16, 24)
+            setPadding(dp(20), dp(18), dp(20), dp(28))
         }
-        content.addView(label("智能阅读器 · 本地文档"))
-        content.addView(button("导入 TXT / Markdown") { pickFile() })
-        content.addView(button("本地 PDF（预览或显式导入）") {
-            startActivity(Intent(this, PdfPreviewActivity::class.java))
-        })
+        content.addView(heading("智能阅读器"))
         status = label("内容仅保存在本机。选择文件开始阅读。")
         content.addView(status)
-        content.addView(label("本地导入任务"))
-        importQueue = column(content)
-        content.addView(label("笔记导出任务"))
-        exportQueue = column(content)
-        content.addView(label("阅读进度本机草稿（未绑定，不会联网）"))
-        content.addView(button("查看本机待发草稿") { refreshReadingDrafts() })
-        if (BuildConfig.ENABLE_SYNC_LAB) {
-            progressLabPanel = ProgressLabPanel(this, ProgressLabCoordinator(applicationContext), {
-                val document = current
-                val ordinal = selectedOrdinal
-                if (openingDocument || document == null || ordinal == null) null else document to ordinal
-            }, ::refreshShelf).also { panel -> content.addView(panel.view()) }
-        }
-        readingDraftQueue = column(content)
-        content.addView(label("文档库"))
-        shelf = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        shelfSection = column(content)
+        shelfSection.addView(heading("我的书架"))
+        shelfSection.addView(button("导入 TXT / Markdown") { pickFile() })
+        shelfSection.addView(button("本地 PDF（预览或显式导入）") {
+            startActivity(Intent(this, PdfPreviewActivity::class.java))
+        })
+        shelfSection.addView(sectionTitle("文档库 · 接着读"))
         shelfFilter = EditText(this).apply {
             hint = "按标题筛选本地 TXT / Markdown"
             setSingleLine(true)
@@ -120,45 +121,99 @@ class MainActivity : Activity() {
                 override fun afterTextChanged(value: Editable?) = Unit
             })
         }
-        content.addView(shelfFilter)
-        content.addView(shelf, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        title = label("")
-        content.addView(title)
+        styleInput(shelfFilter)
+        shelfSection.addView(shelfFilter)
+        shelf = column(shelfSection)
+        shelfSection.addView(button("本机任务与进度 · 展开 / 收起") {
+            toolsSection.visibility = if (toolsSection.visibility == View.GONE) View.VISIBLE else View.GONE
+        })
+        toolsSection = column(shelfSection).apply { visibility = View.GONE }
+        toolsSection.addView(sectionTitle("本地导入任务"))
+        importQueue = column(toolsSection)
+        toolsSection.addView(sectionTitle("笔记导出任务"))
+        exportQueue = column(toolsSection)
+        toolsSection.addView(sectionTitle("阅读进度本机草稿（未绑定，不会联网）"))
+        toolsSection.addView(button("查看本机待发草稿") { refreshReadingDrafts() })
+        if (BuildConfig.ENABLE_SYNC_LAB) {
+            progressLabPanel = ProgressLabPanel(this, ProgressLabCoordinator(applicationContext), {
+                val document = current
+                val ordinal = selectedOrdinal
+                if (openingDocument || document == null || ordinal == null) null else document to ordinal
+            }, ::refreshShelf).also { panel -> toolsSection.addView(panel.view()) }
+        }
+        readingDraftQueue = column(toolsSection)
+
+        readingSection = column(content)
+        title = heading("阅读 · 从书架选择文档")
+        readingSection.addView(title)
+        pageLabel = label("")
+        readingSection.addView(pageLabel)
+        selection = label("选择段落查看完整内容并添加笔记").apply {
+            textSize = 20f
+            typeface = Typeface.create("serif", Typeface.NORMAL)
+            setLineSpacing(dp(6).toFloat(), 1.1f)
+            setPadding(dp(18), dp(20), dp(18), dp(20))
+            background = panelBackground()
+        }
+        readingSection.addView(selection)
+        readingSection.addView(sectionTitle("段落 · 点选继续阅读"))
+        val navigation = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        readingSection.addView(navigation)
+        navigation.addView(button("上一组") { showPage(page - 1) }, weightedButton())
+        navigation.addView(button("下一组") { showPage(page + 1) }, weightedButton())
+        pages = column(readingSection)
+        readingSection.addView(button("查看当前文档目录（最多 30 个标题）") { showOutline() })
+        outline = column(readingSection)
+        readingSection.addView(button("将当前段落加入本机待发草稿") { stageSelectedReadingDraft() })
+        readingSection.addView(button("查看当前文档笔记（最近 20 条）") { loadNoteIndex() })
+        noteIndex = column(readingSection)
+        readingSection.addView(sectionTitle("当前段落的笔记"))
+        noteList = column(readingSection)
+        noteInput = EditText(this).apply { hint = "写下本地笔记（最多 4000 字）" }
+        styleInput(noteInput)
+        readingSection.addView(noteInput)
+        readingSection.addView(button("保存笔记") { saveNote() })
+        readingSection.addView(button("导出当前文档笔记…") { chooseExportDestination() })
+
+        searchSection = column(content)
+        searchSection.addView(heading("查找阅读线索"))
+        searchSection.addView(label("离线搜索当前文档或本机文档库"))
         query = EditText(this).apply {
             hint = "搜索 TXT / Markdown（最多 100 字）"
             setSingleLine(true)
         }
-        content.addView(query)
+        styleInput(query)
+        searchSection.addView(query)
         searchScope = button("范围：当前文档（点按切换）") {
             searchLibrary = !searchLibrary
             searchGeneration++
             searchScope.text = if (searchLibrary) "范围：文档库（最近 20 篇，点按切换）" else "范围：当前文档（点按切换）"
             hits.removeAllViews()
         }
-        content.addView(searchScope)
-        content.addView(button("搜索") { search() })
-        hits = column(content)
-        content.addView(button("查看当前文档目录（最多 30 个标题）") { showOutline() })
-        outline = column(content)
-        pageLabel = label("")
-        content.addView(pageLabel)
-        val navigation = column(content)
-        navigation.addView(button("上一组") { showPage(page - 1) })
-        navigation.addView(button("下一组") { showPage(page + 1) })
-        pages = column(content)
-        selection = label("选择段落查看完整内容并添加笔记")
-        content.addView(selection)
-        content.addView(button("将当前段落加入本机待发草稿") { stageSelectedReadingDraft() })
-        content.addView(button("查看当前文档笔记（最近 20 条）") { loadNoteIndex() })
-        noteIndex = column(content)
-        content.addView(label("当前段落的笔记"))
-        noteList = column(content)
-        noteInput = EditText(this).apply { hint = "写下本地笔记（最多 4000 字）" }
-        content.addView(noteInput)
-        content.addView(button("保存笔记") { saveNote() })
-        content.addView(button("导出当前文档笔记…") { chooseExportDestination() })
+        searchSection.addView(searchScope)
+        searchSection.addView(button("搜索") { search() })
+        hits = column(searchSection)
+
         contentScroll = ScrollView(this).apply { addView(content) }
-        setContentView(contentScroll)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(getColor(R.color.paper))
+            addView(contentScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+        val tabs = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setBackgroundColor(getColor(R.color.surface))
+        }
+        shelfTab = button("书架") { showSection(shelfSection) }
+        readingTab = button("阅读") { showSection(readingSection) }
+        searchTab = button("搜索") { showSection(searchSection) }
+        tabs.addView(shelfTab, weightedButton())
+        tabs.addView(readingTab, weightedButton())
+        tabs.addView(searchTab, weightedButton())
+        root.addView(tabs)
+        setContentView(root)
+        showSection(shelfSection)
     }
 
     override fun onStart() {
@@ -327,6 +382,9 @@ class MainActivity : Activity() {
             }
             shelfDocuments = documents
             renderShelf()
+            if (tasks.any { it.error != null } || exports.any { it.state == EXPORT_UNCERTAIN }) {
+                toolsSection.visibility = View.VISIBLE
+            }
         }
     }
 
@@ -335,7 +393,12 @@ class MainActivity : Activity() {
         val visible = filterShelfTitles(shelfDocuments, shelfFilter.text.toString())
         if (shelfDocuments.isEmpty()) shelf.addView(label("暂无文档"))
         else if (visible.isEmpty()) shelf.addView(label("没有匹配标题"))
-        visible.forEach { document -> shelf.addView(button(document.title) { open(document) }) }
+        visible.forEach { document ->
+            shelf.addView(button(document.title) { open(document) }.apply {
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                contentDescription = "打开 ${document.title}"
+            })
+        }
     }
 
     private fun open(document: LocalDocument, target: SearchHit? = null) {
@@ -367,8 +430,8 @@ class MainActivity : Activity() {
             showPage((position ?: 0) / PAGE_SIZE)
             if (position != null) {
                 if (target != null) read(blocks[position], target) else select(blocks[position])
-            }
-            if (target != null && position != null) scrollToSelection()
+            } else blocks.firstOrNull()?.let { select(it) }
+            showSection(readingSection)
             status.text = "已打开；共 ${blocks.size} 段"
         }
     }
@@ -383,8 +446,11 @@ class MainActivity : Activity() {
         pageLabel.text = "段落 ${page * PAGE_SIZE + 1}–${minOf((page + 1) * PAGE_SIZE, blocks.size)} / ${blocks.size}"
         pages.removeAllViews()
         blocks.subList(page * PAGE_SIZE, minOf((page + 1) * PAGE_SIZE, blocks.size)).forEach { block ->
-            val preview = listOfNotNull(block.heading, block.text.replace('\n', ' ').take(80)).joinToString(" · ")
-            pages.addView(button("${block.ordinal} · $preview") { read(block) })
+            val preview = listOfNotNull(block.heading, block.text.replace('\n', ' ').take(160)).joinToString(" · ")
+            pages.addView(button("${block.ordinal} · $preview") {
+                read(block)
+                scrollToSelection()
+            }.apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START })
         }
     }
 
@@ -505,7 +571,7 @@ class MainActivity : Activity() {
         val preview = textSelectionPreview(block.text, hit, DISPLAY_LIMIT)
         selection.text = SpannableString(prefix + preview.body).apply {
             if (preview.highlightStart != null && preview.highlightEnd != null) {
-                setSpan(BackgroundColorSpan(Color.YELLOW), prefix.length + preview.highlightStart,
+                setSpan(BackgroundColorSpan(getColor(R.color.highlight)), prefix.length + preview.highlightStart,
                     prefix.length + preview.highlightEnd, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
@@ -632,7 +698,7 @@ class MainActivity : Activity() {
     }
 
     private fun scrollToSelection() {
-        contentScroll.post { contentScroll.smoothScrollTo(0, selection.top) }
+        contentScroll.post { scrollToView(selection) }
     }
 
     private fun search() {
@@ -669,6 +735,7 @@ class MainActivity : Activity() {
                     if (index >= 0) {
                         showPage(index / PAGE_SIZE)
                         read(blocks[index], hit)
+                        showSection(readingSection)
                         scrollToSelection()
                     }
                 })
@@ -731,14 +798,75 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    private fun showSection(section: LinearLayout) {
+        shelfSection.visibility = if (section === shelfSection) View.VISIBLE else View.GONE
+        readingSection.visibility = if (section === readingSection) View.VISIBLE else View.GONE
+        searchSection.visibility = if (section === searchSection) View.VISIBLE else View.GONE
+        listOf(shelfTab to shelfSection, readingTab to readingSection, searchTab to searchSection).forEach { (tab, target) ->
+            val active = section === target
+            tab.isSelected = active
+            tab.setTextColor(getColor(if (active) R.color.surface else R.color.ink))
+            tab.background = panelBackground(getColor(if (active) R.color.accent else R.color.surface))
+        }
+        contentScroll.post { contentScroll.scrollTo(0, 0) }
+    }
+
+    private fun scrollToView(view: View) {
+        val bounds = Rect(0, 0, view.width, view.height)
+        contentScroll.offsetDescendantRectToMyCoords(view, bounds)
+        contentScroll.smoothScrollTo(0, (bounds.top + contentScroll.scrollY - dp(12)).coerceAtLeast(0))
+    }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun panelBackground(fill: Int = getColor(R.color.surface)) = GradientDrawable().apply {
+        setColor(fill)
+        cornerRadius = dp(12).toFloat()
+        setStroke(dp(1), getColor(R.color.border))
+    }
+
+    private fun weightedButton() = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+        setMargins(dp(3), dp(3), dp(3), dp(3))
+    }
+
+    private fun styleInput(input: EditText) {
+        input.textSize = 16f
+        input.setTextColor(getColor(R.color.ink))
+        input.setHintTextColor(getColor(R.color.muted))
+        input.minHeight = dp(52)
+        input.setPadding(dp(14), dp(10), dp(14), dp(10))
+        input.background = panelBackground()
+    }
+
+    private fun heading(text: String) = label(text).apply {
+        textSize = 24f
+        setTypeface(typeface, Typeface.BOLD)
+        setTextColor(getColor(R.color.ink))
+    }
+
+    private fun sectionTitle(text: String) = label(text).apply {
+        textSize = 18f
+        setTypeface(typeface, Typeface.BOLD)
+        setTextColor(getColor(R.color.ink))
+    }
+
     private fun label(text: String) = TextView(this).apply {
         this.text = text
-        textSize = 17f
-        setPadding(8, 10, 8, 10)
+        textSize = 15f
+        setTextColor(getColor(R.color.muted))
+        setPadding(dp(4), dp(10), dp(4), dp(10))
     }
 
     private fun button(text: String, action: () -> Unit) = Button(this).apply {
         this.text = text
+        isAllCaps = false
+        textSize = 16f
+        setTextColor(getColor(R.color.ink))
+        minHeight = dp(48)
+        background = panelBackground()
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            setMargins(0, dp(4), 0, dp(4))
+        }
         setOnClickListener { action() }
     }
 
