@@ -31,7 +31,9 @@ New-Item -ItemType Directory -Path $package -ErrorAction Stop | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $package 'demo') -ErrorAction Stop | Out-Null
 Copy-Item -LiteralPath $windows -Destination (Join-Path $package 'windowsApp') -Recurse -ErrorAction Stop
 Copy-Item -LiteralPath $apk -Destination (Join-Path $package 'androidApp-debug.apk') -ErrorAction Stop
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../demo/reader-course-sample.md') -Destination (Join-Path $package 'demo/reader-course-sample.md') -ErrorAction Stop
+foreach ($sample in 'reader-course-sample.md', 'reader-lab-battery.md', 'reader-lab-thermal.md') {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../demo/$sample") -Destination (Join-Path $package "demo/$sample") -ErrorAction Stop
+}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../demo/README.md') -Destination (Join-Path $package 'demo/README.md') -ErrorAction Stop
 if (!$native) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'launch-offline-demo.ps1') -Destination (Join-Path $package 'launch-offline-demo.ps1') -ErrorAction Stop
