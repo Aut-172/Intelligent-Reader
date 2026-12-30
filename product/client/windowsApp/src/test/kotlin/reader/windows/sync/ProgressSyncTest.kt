@@ -117,6 +117,8 @@ class ProgressSyncTest {
         remote.onPull = { error("must not pull") }
 
         assertEquals(ProgressInspection(blocked, 50, 0, true, observed), sync.inspect(queued.id))
+        assertTrue(sync.activeDiagnostics().single().guidance.contains("REVISION_CONFLICT"))
+        assertTrue(sync.activeDiagnostics().single().guidance.contains("resolve ${queued.id}"))
         val anotherScope = ProgressSync(database, "gateway/other-session", device, remote)
         assertEquals("SYNC_OPERATION_NOT_FOUND", assertFailsWith<IllegalArgumentException> {
             anotherScope.inspect(queued.id)
@@ -126,7 +128,32 @@ class ProgressSyncTest {
         source.writeText("Replacement version")
         library.import(source, document.id)
         assertFalse(sync.inspect(queued.id).currentLocalVersion)
+        assertTrue(sync.activeDiagnostics().single().guidance.contains("SYNC_LOCAL_VERSION_CHANGED"))
         assertEquals(1, remote.requests.size)
+    }
+
+    @Test fun diagnosesStaleQueuedVersionsLocallyWithoutDiscardingOrSending() {
+        val library = LocalLibrary(database)
+        val source = root.resolve("doc.txt").apply { writeText("First\n\nSecond") }
+        val document = library.import(source)
+        assertTrue(library.processNext())
+        library.savePosition(document.id, document.version, 0)
+        val remote = Stub()
+        val sync = ProgressSync(database, "gateway/session", device, remote)
+        sync.pull()
+        val queued = sync.queue(document.id, 0)
+        remote.validationFailure = IllegalStateException("must not call remote")
+        assertTrue(sync.activeDiagnostics().single().guidance.contains("QUEUED"))
+
+        source.writeText("Replacement version")
+        library.import(source, document.id)
+        val diagnostic = sync.activeDiagnostics().single()
+        assertEquals(queued, diagnostic.inspection.operation)
+        assertFalse(diagnostic.inspection.currentLocalVersion)
+        assertTrue(diagnostic.guidance.contains("SYNC_LOCAL_VERSION_CHANGED"))
+        assertTrue(diagnostic.guidance.contains("discard explicitly"))
+        assertEquals(listOf(queued), sync.outbox())
+        assertTrue(remote.requests.isEmpty())
     }
 
     @Test fun explicitlyResolvesOnlyToANewLocalOperationWithoutSendingOrChangingPosition() {

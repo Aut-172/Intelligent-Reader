@@ -25,7 +25,13 @@ internal fun runSync(args: Array<String>, path: Path) {
             println("Send the queued version hash and reading percentage to the local gateway once? Type YES to proceed:")
             if (readlnOrNull() == "YES") println(sync.push(args[2])) else println("SYNC_NOT_SENT")
         }
-        "status" -> { need(2); sync.outbox().forEach(::println); sync.observed().forEach(::println) }
+        "status" -> {
+            need(2)
+            sync.outbox().forEach(::println)
+            sync.activeDiagnostics().forEach { println("${it.inspection.operation.id}: ${it.guidance}") }
+            sync.observed().forEach(::println)
+            println("Local snapshot only. No request sent and no reading progress changed.")
+        }
         "inspect" -> {
             need(3)
             val result = sync.inspect(args[2])

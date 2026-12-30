@@ -6,6 +6,7 @@ import reader.windows.local.execute
 import reader.windows.local.rows
 import java.nio.file.Path
 import java.sql.Connection
+import java.sql.ResultSet
 import java.time.Clock
 import java.time.Instant
 import java.util.UUID
@@ -20,6 +21,7 @@ internal data class OutboxItem(val id: String, val document: String, val version
 internal data class OutboxSummary(val id: String, val version: String, val status: String, val error: String?, val confirmed: Long?)
 internal data class ProgressInspection(val operation: OutboxSummary, val queuedPercent: Int, val baseRevision: Long,
                                        val currentLocalVersion: Boolean, val lastObserved: RemoteProgress?)
+internal data class ProgressDiagnostic(val inspection: ProgressInspection, val guidance: String)
 internal data class ProgressResolution(val operation: OutboxSummary, val epoch: Long, val observedRevision: Long,
                                        val version: String, val ordinal: Int, val localPercent: Int, val remotePercent: Int?)
 internal class SyncRejected(val code: String, val conflict: Boolean) : IllegalStateException(code)
@@ -203,21 +205,25 @@ internal class ProgressSync(database: Path, private val scope: String, private v
         database.rows("$SELECT_OUTBOX WHERE scope=? ORDER BY rowid", scope, map = ::item).map(::summary)
     }
 
+    fun activeDiagnostics(): List<ProgressDiagnostic> = storage.read { database ->
+        database.rows("$SELECT_INSPECTION WHERE o.scope=? AND o.status IN ('QUEUED','BLOCKED') ORDER BY o.rowid",
+            scope, map = ::inspection).map { ProgressDiagnostic(it, it.guidance()) }
+    }
+
     fun inspect(id: String): ProgressInspection = storage.read { database ->
-        requireNotNull(database.rows("""SELECT o.id,o.version_hash,o.status,o.error_code,o.confirmed_revision,o.body,
-            d.current_hash,r.entity_id,r.revision,r.version_hash,r.percent,r.deleted
-            FROM progress_outbox o LEFT JOIN document d ON d.id=o.document_id
-            LEFT JOIN remote_progress r ON r.scope=o.scope AND r.entity_id=o.entity_id
-            WHERE o.scope=? AND o.id=?""", scope, id) {
-            val operation = OutboxSummary(getString(1), getString(2), getString(3), getString(4),
-                (getObject(5) as? Number)?.toLong())
-            val payload = mapper.readTree(getString(6)).at("/operations/0")
-            val observed = getString(8)?.let { entity ->
-                RemoteProgress(entity, getLong(9), getString(10), getObject(11) as? Int, getBoolean(12))
-            }
-            ProgressInspection(operation, payload.at("/payload/progressPercent").intValue(),
-                payload.path("baseRevision").longValue(), operation.version == getString(7), observed)
-        }.singleOrNull()) { "SYNC_OPERATION_NOT_FOUND" }
+        requireNotNull(database.rows("$SELECT_INSPECTION WHERE o.scope=? AND o.id=?", scope, id,
+            map = ::inspection).singleOrNull()) { "SYNC_OPERATION_NOT_FOUND" }
+    }
+
+    private fun inspection(row: ResultSet): ProgressInspection = with(row) {
+        val operation = OutboxSummary(getString(1), getString(2), getString(3), getString(4),
+            (getObject(5) as? Number)?.toLong())
+        val payload = mapper.readTree(getString(6)).at("/operations/0")
+        val observed = getString(8)?.let { entity ->
+            RemoteProgress(entity, getLong(9), getString(10), getObject(11) as? Int, getBoolean(12))
+        }
+        ProgressInspection(operation, payload.at("/payload/progressPercent").intValue(),
+            payload.path("baseRevision").longValue(), operation.version == getString(7), observed)
     }
 
     fun observed(): List<RemoteProgress> = storage.read { database ->
@@ -290,6 +296,10 @@ internal class ProgressSync(database: Path, private val scope: String, private v
         const val REMOTE_PROGRESS_DELETED = "SYNC_REMOTE_PROGRESS_DELETED"
         const val MAX_REBASE_PAGES = 100
         const val SELECT_OUTBOX = "SELECT id,document_id,version_hash,entity_id,status,body,error_code,confirmed_revision FROM progress_outbox"
+        const val SELECT_INSPECTION = """SELECT o.id,o.version_hash,o.status,o.error_code,o.confirmed_revision,o.body,
+            d.current_hash,r.entity_id,r.revision,r.version_hash,r.percent,r.deleted
+            FROM progress_outbox o LEFT JOIN document d ON d.id=o.document_id
+            LEFT JOIN remote_progress r ON r.scope=o.scope AND r.entity_id=o.entity_id"""
         fun item(row: java.sql.ResultSet) = OutboxItem(row.getString(1), row.getString(2), row.getString(3), row.getString(4),
             row.getString(5), row.getString(6), row.getString(7), (row.getObject(8) as? Number)?.toLong())
         fun summary(item: OutboxItem) = OutboxSummary(item.id, item.version, item.status, item.error, item.confirmed)
@@ -297,3 +307,14 @@ internal class ProgressSync(database: Path, private val scope: String, private v
 }
 
 internal fun progressEntity(version: String): String = UUID.nameUUIDFromBytes("reader-progress-v1:$version".encodeToByteArray()).toString()
+
+private fun ProgressInspection.guidance(): String = when {
+    !currentLocalVersion -> "SYNC_LOCAL_VERSION_CHANGED: inspect ${operation.id}; discard explicitly after review. Restore a current reading position before queueing again."
+    lastObserved?.deleted == true -> "SYNC_REMOTE_PROGRESS_DELETED: inspect ${operation.id}; review the remote deletion before explicitly discarding. Do not requeue this tombstone."
+    operation.status == "BLOCKED" && operation.error == "REVISION_CONFLICT" ->
+        "REVISION_CONFLICT: pull, inspect ${operation.id}, then resolve ${operation.id} only after reviewing both positions."
+    operation.status == "BLOCKED" -> "BLOCKED ${operation.error}: inspect ${operation.id}; discard only after reviewing the failure."
+    lastObserved != null && lastObserved.revision != baseRevision ->
+        "SYNC_REMOTE_REVISION_CHANGED: inspect ${operation.id}; review the newer observed revision before any explicit push."
+    else -> "QUEUED: inspect ${operation.id} before an explicit push; this local snapshot does not verify the gateway's current state."
+}
