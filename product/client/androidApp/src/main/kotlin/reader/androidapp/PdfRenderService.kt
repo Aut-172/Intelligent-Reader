@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -21,7 +22,8 @@ internal class PdfRenderService : Service() {
     private val worker = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
     private val messenger = Messenger(Handler(Looper.getMainLooper()) { message ->
-        if (message.what != RENDER || message.replyTo == null) return@Handler false
+        if ((message.what != RENDER && message.what != TEXT) || message.replyTo == null) return@Handler false
+        val operation = message.what
         val descriptor = message.data.getParcelable<ParcelFileDescriptor>("descriptor")
         val index = message.data.getInt("index", -1)
         val replyTo = message.replyTo
@@ -30,18 +32,20 @@ internal class PdfRenderService : Service() {
         worker.execute {
             val reply = try {
                 if (descriptor == null) throw PdfPreviewFailure("文件描述符无效")
-                render(descriptor, index)
+                if (operation == TEXT) text(descriptor, index) else render(descriptor, index)
             } catch (failure: Exception) {
                 Bundle().apply {
-                    putString("error", if (failure is PdfPreviewFailure) failure.message else "PDF 无法读取或文件已损坏；未复制文件")
+                    putString("error", if (failure is PdfPreviewFailure) failure.message else if (operation == TEXT) "本页文字不可用；预览仍可使用" else "PDF 无法读取或文件已损坏；未复制文件")
                 }
+            } catch (_: LinkageError) {
+                Bundle().apply { putString("error", "本机文字接口不可用；预览仍可使用") }
             } catch (_: OutOfMemoryError) {
-                Bundle().apply { putString("error", "内存不足；无法预览此页") }
+                Bundle().apply { putString("error", if (operation == TEXT) "内存不足；本页文字不可用" else "内存不足；无法预览此页") }
             }
             handler.post {
                 handler.removeCallbacks(watchdog)
                 try {
-                    replyTo.send(Message.obtain(null, RENDER).apply { data = reply })
+                    replyTo.send(Message.obtain(null, operation).apply { data = reply })
                 } catch (_: Exception) { } finally {
                     reply.getParcelable<SharedMemory>("image")?.close()
                 }
@@ -55,6 +59,34 @@ internal class PdfRenderService : Service() {
     override fun onDestroy() {
         worker.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun text(descriptor: ParcelFileDescriptor, index: Int): Bundle {
+        if (Build.VERSION.SDK_INT < 35) {
+            descriptor.close()
+            throw PdfPreviewFailure("本机文字仅支持 Android 15（API 35）及以上")
+        }
+        val renderer = try {
+            validatePdfPreviewFileSize(descriptor.statSize)
+            PdfRenderer(descriptor)
+        } catch (failure: Throwable) {
+            descriptor.close()
+            throw failure
+        }
+        renderer.use {
+            val count = renderer.pageCount
+            validatePdfPreviewPageCount(count)
+            if (index !in 0 until count) throw PdfPreviewFailure("页码超出范围")
+            renderer.openPage(index).use { page ->
+                val result = boundedPdfPageText(page.getTextContents().asSequence().map { it.text })
+                return Bundle().apply {
+                    putString("text", result.text)
+                    putBoolean("truncated", result.truncated)
+                    putInt("index", index)
+                    putInt("count", count)
+                }
+            }
+        }
     }
 
     private fun render(descriptor: ParcelFileDescriptor, index: Int): Bundle {
@@ -104,5 +136,25 @@ internal class PdfRenderService : Service() {
 
     companion object {
         internal const val RENDER = 1
+        internal const val TEXT = 2
     }
+}
+
+internal fun boundedPdfPageText(parts: Sequence<String>): PdfPreviewText {
+    val output = StringBuilder()
+    for (part in parts) {
+        if (part.isBlank()) continue
+        if (output.isNotEmpty()) {
+            if (output.length >= PdfPagePreview.MAX_TEXT_CHARS - 1) return PdfPreviewText(output.toString(), true)
+            output.append('\n')
+        }
+        val remaining = PdfPagePreview.MAX_TEXT_CHARS - output.length
+        if (remaining <= 0) return PdfPreviewText(output.toString(), true)
+        var end = minOf(part.length, remaining)
+        if (end < part.length && end > 0 && Character.isHighSurrogate(part[end - 1]) && Character.isLowSurrogate(part[end])) end--
+        if (end == 0) return PdfPreviewText(output.toString(), true)
+        output.append(part, 0, end)
+        if (end < part.length) return PdfPreviewText(output.toString(), true)
+    }
+    return PdfPreviewText(output.toString().trim(), false)
 }

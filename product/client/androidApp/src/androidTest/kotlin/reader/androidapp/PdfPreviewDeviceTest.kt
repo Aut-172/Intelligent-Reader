@@ -1,9 +1,11 @@
 package reader.androidapp
 
 import android.content.Intent
+import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
@@ -16,6 +18,105 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PdfPreviewDeviceTest {
+    @Test fun nativeTextIsExplicitSinglePageAndUnavailableBeforeApi35() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("pdf-text-", ".pdf", context.cacheDir)
+        val document = PdfDocument()
+        try {
+            repeat(2) { index ->
+                val page = document.startPage(PdfDocument.PageInfo.Builder(320, 480, index + 1).create())
+                if (index == 0) page.canvas.drawText("Native page one", 20f, 50f, Paint().apply { textSize = 20f })
+                document.finishPage(page)
+            }
+            file.outputStream().use { document.writeTo(it) }
+        } finally {
+            document.close()
+        }
+        try {
+            val preview = PdfPagePreview(context)
+            if (Build.VERSION.SDK_INT >= 35) {
+                assertTrue(preview.text(Uri.fromFile(file), 0).text.contains("Native page one"))
+                assertTrue(preview.text(Uri.fromFile(file), 1).text.isBlank())
+                assertTrue(runCatching { preview.text(Uri.fromFile(file), 2) }.isFailure)
+            } else {
+                assertTrue(runCatching { preview.text(Uri.fromFile(file), 0) }.exceptionOrNull() is PdfPreviewFailure)
+                val rendered = preview.render(Uri.fromFile(file), 0)
+                try {
+                    assertEquals(2, rendered.pageCount)
+                } finally {
+                    rendered.bitmap.recycle()
+                }
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun nativeTextReplyIsBounded() {
+        val result = boundedPdfPageText(sequenceOf("a".repeat(PdfPagePreview.MAX_TEXT_CHARS + 100), "secret"))
+        assertEquals(PdfPagePreview.MAX_TEXT_CHARS, result.text.length)
+        assertTrue(result.truncated)
+        assertTrue(!result.text.contains("secret"))
+        assertTrue(boundedPdfPageText(sequenceOf("  ", "hello")).text == "hello")
+        val surrogate = boundedPdfPageText(sequenceOf("a".repeat(PdfPagePreview.MAX_TEXT_CHARS - 1) + "😀tail"))
+        assertEquals(PdfPagePreview.MAX_TEXT_CHARS - 1, surrogate.text.length)
+        assertTrue(surrogate.truncated)
+        assertTrue(!Character.isHighSurrogate(surrogate.text.last()))
+        val delimiter = boundedPdfPageText(sequenceOf("a".repeat(PdfPagePreview.MAX_TEXT_CHARS - 1), "next"))
+        assertEquals(PdfPagePreview.MAX_TEXT_CHARS - 1, delimiter.text.length)
+        assertTrue(delimiter.truncated)
+        assertTrue(!delimiter.text.endsWith("\n"))
+    }
+
+    @Test fun textButtonReportsUnavailableOrNoTextAndClearsOnPageChange() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val file = File.createTempFile("pdf-empty-text-", ".pdf", context.cacheDir)
+        val document = PdfDocument()
+        try {
+            repeat(2) { index ->
+                val page = document.startPage(PdfDocument.PageInfo.Builder(320, 480, index + 1).create())
+                document.finishPage(page)
+            }
+            file.outputStream().use { document.writeTo(it) }
+        } finally {
+            document.close()
+        }
+        var activity: PdfPreviewActivity? = null
+        try {
+            activity = instrumentation.startActivitySync(
+                Intent(context, PdfPreviewActivity::class.java).setData(Uri.fromFile(file))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ) as PdfPreviewActivity
+            val button = PdfPreviewActivity::class.java.getDeclaredField("textButton").apply { isAccessible = true }
+                .get(activity) as Button
+            val status = PdfPreviewActivity::class.java.getDeclaredField("textStatus").apply { isAccessible = true }
+                .get(activity) as TextView
+            val next = PdfPreviewActivity::class.java.getDeclaredField("next").apply { isAccessible = true }
+                .get(activity) as Button
+            val deadline = System.currentTimeMillis() + 5_000
+            while (!button.isEnabled && System.currentTimeMillis() < deadline) {
+                instrumentation.waitForIdleSync()
+                Thread.sleep(20)
+            }
+            assertTrue("page did not render", button.isEnabled)
+            instrumentation.runOnMainSync { button.performClick() }
+            val expected = if (Build.VERSION.SDK_INT >= 35) "没有可提取的文字" else "本机文字不可用"
+            while (!status.text.contains(expected) && System.currentTimeMillis() < deadline + 10_000) {
+                instrumentation.waitForIdleSync()
+                Thread.sleep(20)
+            }
+            assertTrue("missing text status", status.text.contains(expected))
+            instrumentation.runOnMainSync {
+                next.performClick()
+                assertEquals("", status.text.toString())
+            }
+        } finally {
+            activity?.let { current -> instrumentation.runOnMainSync { current.finish() } }
+            file.delete()
+        }
+    }
+
     @Test fun explicitPageJumpRespectsRenderedCountAndNavigationState() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext

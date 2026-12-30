@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.ViewGroup
@@ -24,6 +25,8 @@ class PdfPreviewActivity : Activity() {
     private lateinit var next: Button
     private lateinit var pageInput: EditText
     private lateinit var goToPage: Button
+    private lateinit var textButton: Button
+    private lateinit var textStatus: TextView
     private lateinit var choose: Button
     private lateinit var importButton: Button
     private lateinit var savedList: LinearLayout
@@ -89,6 +92,13 @@ class PdfPreviewActivity : Activity() {
         }
         pageRow.addView(goToPage)
         content.addView(pageRow)
+        textButton = Button(this).apply {
+            text = "读取本页文字（按需）"
+            setOnClickListener { readCurrentPageText() }
+        }
+        content.addView(textButton)
+        textStatus = TextView(this)
+        content.addView(textStatus)
         image = ImageView(this).apply { adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER }
         content.addView(image, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         setContentView(ScrollView(this).apply { addView(content) })
@@ -135,6 +145,7 @@ class PdfPreviewActivity : Activity() {
                             generation++
                             requestedPage = null
                             clearImage()
+                            textStatus.text = ""
                             pageCount = 0
                             updateNavigation()
                         }
@@ -151,6 +162,7 @@ class PdfPreviewActivity : Activity() {
         val uri = selected ?: return
         if (importing || savedId != null || pageCount == 0) return
         importing = true
+        textStatus.text = ""
         updateNavigation()
         message.text = "正在复制并在隔离进程校验 PDF…"
         val request = ++generation
@@ -208,7 +220,40 @@ class PdfPreviewActivity : Activity() {
         page = 0
         pageCount = 0
         clearImage()
+        textStatus.text = ""
         show(0)
+    }
+
+    private fun readCurrentPageText() {
+        if (importing || requestedPage != null || bitmap == null || pageCount == 0) return
+        if (Build.VERSION.SDK_INT < 35) {
+            textStatus.text = "本机文字不可用：需要 Android 15（API 35）及以上；图片预览不受影响"
+            return
+        }
+        val uri = selected ?: return
+        val index = page
+        val request = generation
+        textButton.isEnabled = false
+        textStatus.text = "正在读取第 ${index + 1} 页的本机文字…"
+        worker.execute {
+            val result = try {
+                Result.success(PdfPagePreview(this).text(uri, index))
+            } catch (failure: Exception) {
+                Result.failure(failure)
+            } catch (_: OutOfMemoryError) {
+                Result.failure(PdfPreviewFailure("内存不足；本页文字不可用"))
+            }
+            runOnUiThread {
+                if (isDestroyed || request != generation || index != page || selected != uri || bitmap == null) return@runOnUiThread
+                val extracted = result.getOrNull()
+                textStatus.text = when {
+                    extracted == null -> (result.exceptionOrNull() as? PdfPreviewFailure)?.message ?: "本页文字不可用；预览仍可使用"
+                    extracted.text.isBlank() -> "本页没有可提取的文字（不使用 OCR）"
+                    else -> "第 ${index + 1} 页文字${if (extracted.truncated) "（仅前 ${PdfPagePreview.MAX_TEXT_CHARS} 字符）" else ""}：\n${extracted.text}"
+                }
+                updateNavigation()
+            }
+        }
     }
 
     private fun show(index: Int, fallbackToFirst: Boolean = false) {
@@ -218,6 +263,7 @@ class PdfPreviewActivity : Activity() {
         val request = ++generation
         requestedPage = index
         clearImage()
+        textStatus.text = ""
         previous.isEnabled = false
         next.isEnabled = false
         pageInput.isEnabled = false
@@ -272,6 +318,7 @@ class PdfPreviewActivity : Activity() {
         pageInput.isEnabled = isNavigationAvailable()
         pageInput.hint = if (pageCount > 0) "页码（1–$pageCount）" else "页码"
         importButton.isEnabled = !importing && selected != null && savedId == null && pageCount > 0
+        textButton.isEnabled = !importing && requestedPage == null && bitmap != null
     }
 
     private fun isNavigationAvailable(): Boolean = !importing && selected != null && pageCount > 0 && requestedPage == null
