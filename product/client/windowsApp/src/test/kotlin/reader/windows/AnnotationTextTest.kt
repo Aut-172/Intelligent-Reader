@@ -1,10 +1,16 @@
 package reader.windows
 
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import reader.windows.local.LocalLibrary
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class AnnotationTextTest {
+    @get:Rule val folder = TemporaryFolder()
+
     @Test fun presentsSelectedQuoteAndMultilineBody() {
         val stored = "Quote: 你好\n世界\nRange: 4–9\n\n第一行\n第二行"
         val presented = presentAnnotation(stored)
@@ -54,5 +60,34 @@ class AnnotationTextTest {
             assertEquals(note, presented.body)
             assertEquals("Replacement", presented.withBody("Replacement"))
         }
+    }
+
+    @Test fun reopensAndEditsBodyWithoutMovingThePersistedAnchor() {
+        val root = folder.root.toPath()
+        val database = root.resolve("reader.db")
+        val source = root.resolve("chapter.md").apply { Files.writeString(this, "# Chapter\n\n**原文**，再次引用原文。") }
+        val library = LocalLibrary(database)
+        val document = library.import(source)
+        while (library.processNext()) Unit
+        val page = renderReadingPage(document, library.blocks(document.id), null)
+        val start = page.content.text.lastIndexOf("原文")
+        val selection = requireNotNull(page.selection(start, start + "原文".length))
+        val range = start until start + "原文".length
+        val saved = library.saveNote(document.id, document.version, selection.ordinal,
+            annotationText(selection, "第一行\nSecond line"))
+
+        val reopened = LocalLibrary(database)
+        val stored = reopened.notes(document.id).single()
+        assertEquals(saved, stored)
+        val presented = presentAnnotation(stored.text)
+        assertEquals("原文", presented.quote)
+        assertEquals("第一行\nSecond line", presented.body)
+        val edited = reopened.editNote(document.id, stored, presented.withBody("修订版\nEdited"))
+
+        val refreshed = LocalLibrary(database)
+        val current = refreshed.notes(document.id).single()
+        assertEquals(edited, current)
+        assertEquals("修订版\nEdited", presentAnnotation(current.text).body)
+        assertEquals(range, renderReadingPage(document, refreshed.blocks(document.id), null).annotationRange(current))
     }
 }
