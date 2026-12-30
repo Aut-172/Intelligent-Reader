@@ -14,6 +14,15 @@ import javax.swing.text.StyleConstants
 class ReadingPageTest {
     private val markdown = Document("doc", "notes.md", "v1", "READY", null)
 
+    @Test fun readerLabelsSeparateScansAwaitingOcrFromReadableDocuments() {
+        val scan = markdown.copy(title = "scan.pdf", degradation = "OCR_REQUIRED")
+        assertEquals("扫描页待识别", documentStatusLabel(scan))
+        assertEquals("扫描页待识别", documentStatusLabel(scan, hasIndexedText = false))
+        assertEquals("部分扫描页待识别", documentStatusLabel(scan, hasIndexedText = true))
+        assertEquals("可阅读", documentStatusLabel(scan.copy(degradation = null)))
+        assertEquals("解析失败", documentStatusLabel(scan.copy(status = "FAILED")))
+    }
+
     @Test fun rendersImportedMarkdownAsSafeSelectableTypography() {
         val source = "# Chapter\nA **bold** and *soft* [local](https://example.org/image.png) line.\n- Item\n> Quoted\n```kotlin\nval n = 1\n```"
         val page = renderReadingPage(markdown, listOf(Block(4, null, "Chapter", source)), null)

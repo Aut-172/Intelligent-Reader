@@ -106,6 +106,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
     private var demoQuery: DemoQueryState? = null
     private var modelsSelected: Path? = null
     private var ocrSelected: OcrEngine? = null
+    private var ocrSettings: Map<String, String>? = null
 
     fun show() {
         val bar = JPanel(BorderLayout()).apply { background = ReaderPalette.paper }
@@ -153,7 +154,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         }
         button("Refresh") { refresh() }
         button("Read document") { selected()?.let(::read) }
-        button("Retry parsing", actions) { retryParsing() }
+        button("重试解析 / OCR", actions) { retryParsing() }
         button("Outline", actions) { showOutline() }
         button("Preview PDF page", actions) { previewPdfPage() }
         button("扫描识别设置", actions) { configureOcr() }
@@ -503,9 +504,12 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             status.text = "Retry is available only for failed or OCR-required documents with no indexed text."
             return
         }
+        val needsOcr = document.degradation == "OCR_REQUIRED"
+        if (needsOcr && !(ocrSelected ?: TesseractOcr.fromEnvironment()).available && !configureOcr()) return
         if (JOptionPane.showConfirmDialog(window,
-                "Retry parsing this version from the local copy? Existing indexed blocks will not be replaced.",
-                "Retry parsing", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return
+                if (needsOcr) "使用已配置的引擎识别本地副本？不会修改原 PDF。"
+                else "从本地副本重试解析？不会替换已有索引内容。",
+                "重试解析 / OCR", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return
         load { library ->
             library.retryUnindexed(document.id, document.version)
             processPending(library)
@@ -845,7 +849,7 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                 displayedNotes = notes
                 displayedHighlights = highlights
                 readingTitle.text = document.title
-                readingHint.text = "${document.status}${document.degradation?.let { " · $it" }.orEmpty()}  ·  本地阅读" +
+                readingHint.text = "${documentStatusLabel(document, rendered.anchors.isNotEmpty())}  ·  本地阅读" +
                     if (notes.isEmpty()) "" else "  ·  ${notes.size} 条批注"
                 content.styledDocument = page.styled
                 content.highlighter.removeAllHighlights()
@@ -867,6 +871,8 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
                     rendered.position?.let { it.stale || it.version != document.version } == true ->
                         "Saved reading position belongs to an older version."
                     rendered.resumeOffset(document.version) != null -> "Select Resume to return to your saved position."
+                    document.degradation == "OCR_REQUIRED" && rendered.anchors.isEmpty() ->
+                        "扫描件暂无可读文字。点击「重试解析 / OCR」配置并识别本地副本。"
                     else -> "Local workspace"
                 }
             }
@@ -903,18 +909,21 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
         while (library.processNext(engine)) Unit
     }
 
-    private fun configureOcr() {
-        val executable = JTextField(System.getenv("READER_OCR_TESSERACT").orEmpty(), 36)
-        val data = JTextField(System.getenv("READER_OCR_TESSDATA").orEmpty(), 36)
-        val language = JTextField(System.getenv("READER_OCR_LANG") ?: "eng", 36)
+    private fun configureOcr(): Boolean {
+        val settings = ocrSettings ?: System.getenv()
+        val executable = JTextField(settings["READER_OCR_TESSERACT"].orEmpty(), 36)
+        val data = JTextField(settings["READER_OCR_TESSDATA"].orEmpty(), 36)
+        val language = JTextField(settings["READER_OCR_LANG"] ?: "eng", 36)
         fun pathRow(field: JTextField, directories: Boolean) = JPanel(BorderLayout(6, 0)).apply {
             add(field, BorderLayout.CENTER)
             add(JButton("浏览…").apply {
                 addActionListener {
-                    val picker = JFileChooser().apply {
-                        fileSelectionMode = if (directories) JFileChooser.DIRECTORIES_ONLY else JFileChooser.FILES_ONLY
+                    if (directories) {
+                        val picker = JFileChooser().apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY }
+                        if (picker.showOpenDialog(window) == JFileChooser.APPROVE_OPTION) field.text = picker.selectedFile.absolutePath
+                    } else {
+                        chooseReaderImport(window, "选择可信本机 OCR 程序")?.let { field.text = it.toString() }
                     }
-                    if (picker.showOpenDialog(window) == JFileChooser.APPROVE_OPTION) field.text = picker.selectedFile.absolutePath
                 }
             }, BorderLayout.EAST)
         }
@@ -927,25 +936,30 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             add(JLabel("语言，例如 eng 或 chi_sim+eng"))
             add(language)
         }
-        if (JOptionPane.showConfirmDialog(window, form, "扫描识别设置", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return
-        val engine = TesseractOcr.fromEnvironment(mapOf(
+        if (JOptionPane.showConfirmDialog(window, form, "扫描识别设置", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) {
+            return false
+        }
+        val candidate = mapOf(
             "READER_OCR_TESSERACT" to executable.text.trim(),
             "READER_OCR_TESSDATA" to data.text.trim(),
             "READER_OCR_LANG" to language.text.trim()
-        ))
+        )
+        val engine = TesseractOcr.fromEnvironment(candidate)
         if (!engine.available) {
             status.text = "OCR 设置未保存：请检查程序、语言模型目录和语言。"
-            return
+            return false
         }
         ocrSelected = engine
+        ocrSettings = candidate
         status.text = "本机 OCR 已就绪；可导入扫描 PDF，或重试尚无索引的文档。"
+        return true
     }
 
     private fun showDocuments(results: List<Document>, preferredId: String? = null) {
         val previous = selected()?.id
         documents = results
         shelfCount.text = "${results.size} 本书 · 本地保存"
-        list.setListData(results.map { "${it.title} (${it.status})" }.toTypedArray())
+        list.setListData(results.map { "${it.title} (${documentStatusLabel(it)})" }.toTypedArray())
         val index = documentSelectionIndex(results, preferredId, previous)
         if (results.isNotEmpty()) list.selectedIndex = index else clearReader("Import a TXT, Markdown, or PDF file to start.")
     }
@@ -1062,6 +1076,16 @@ internal fun documentSelectionIndex(documents: List<Document>, preferredId: Stri
     documents.indexOfFirst { it.id == preferredId }.takeIf { it >= 0 }
         ?: documents.indexOfFirst { it.id == previousId }.takeIf { it >= 0 }
         ?: 0
+
+internal fun documentStatusLabel(document: Document, hasIndexedText: Boolean? = null): String = when {
+    document.status == "FAILED" -> "解析失败"
+    document.status == "QUEUED" -> "等待解析"
+    document.degradation == "OCR_REQUIRED" && hasIndexedText == true -> "部分扫描页待识别"
+    document.degradation == "OCR_REQUIRED" -> "扫描页待识别"
+    document.degradation == "EMPTY_TEXT" -> "没有可提取文字"
+    document.status == "READY" -> "可阅读"
+    else -> "本地文档"
+}
 
 internal class DemoQueryState(val id: String) {
     var cancelPending = false
