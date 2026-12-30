@@ -182,7 +182,7 @@ private class DesktopReader {
             library.retryUnindexed(document.id, document.version)
             while (library.processNext()) Unit
             library.documents()
-        }.then(::showDocuments)
+        }.then { results -> showDocuments(results) }
     }
 
     private fun showOutline() {
@@ -373,10 +373,10 @@ private class DesktopReader {
                 "Replace document version", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return
         val path = picker.selectedFile.toPath()
         load { library ->
-            library.import(path, replace?.id, replace?.version)
+            val imported = library.import(path, replace?.id, replace?.version)
             while (library.processNext()) Unit
-            library.documents()
-        }.then(::showDocuments)
+            imported.id to library.documents()
+        }.then { (importedId, results) -> showDocuments(results, importedId) }
     }
 
     private fun showSearchResults(hits: List<SearchHit>, phrase: String) {
@@ -473,13 +473,13 @@ private class DesktopReader {
     private fun refresh() = load { library ->
         while (library.processNext()) Unit
         library.documents()
-    }.then(::showDocuments)
+    }.then { results -> showDocuments(results) }
 
-    private fun showDocuments(results: List<Document>) {
+    private fun showDocuments(results: List<Document>, preferredId: String? = null) {
         val previous = selected()?.id
         documents = results
         list.setListData(results.map { "${it.title} (${it.status})" }.toTypedArray())
-        val index = results.indexOfFirst { it.id == previous }.takeIf { it >= 0 } ?: 0
+        val index = documentSelectionIndex(results, preferredId, previous)
         if (results.isNotEmpty()) list.selectedIndex = index else clearReader("Import a TXT, Markdown, or PDF file to start.")
     }
 
@@ -514,6 +514,11 @@ private class DesktopReader {
         }
     }
 }
+
+internal fun documentSelectionIndex(documents: List<Document>, preferredId: String?, previousId: String?): Int =
+    documents.indexOfFirst { it.id == preferredId }.takeIf { it >= 0 }
+        ?: documents.indexOfFirst { it.id == previousId }.takeIf { it >= 0 }
+        ?: 0
 
 internal class DemoQueryState(val id: String) {
     var cancelPending = false
