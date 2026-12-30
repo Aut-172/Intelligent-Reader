@@ -1,0 +1,30 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$OutputRoot,
+    [string]$InstallDirectory = (Join-Path $PSScriptRoot '../client/windowsApp/build/install/windowsApp'),
+    [string]$AndroidApk = (Join-Path $PSScriptRoot '../client/androidApp/build/outputs/apk/debug/androidApp-debug.apk')
+)
+
+$ErrorActionPreference = 'Stop'
+$destinationRoot = (Resolve-Path -LiteralPath $OutputRoot).Path
+if (!(Test-Path -LiteralPath $destinationRoot -PathType Container)) { throw 'OutputRoot must be an existing directory.' }
+$windows = (Resolve-Path -LiteralPath $InstallDirectory).Path
+$apk = (Resolve-Path -LiteralPath $AndroidApk).Path
+if (!(Test-Path -LiteralPath (Join-Path $windows 'bin/windowsApp.bat') -PathType Leaf) -or
+    !(Test-Path -LiteralPath (Join-Path $windows 'lib') -PathType Container)) { throw 'Windows installDist output is incomplete.' }
+if (!(Test-Path -LiteralPath $apk -PathType Leaf)) { throw 'Android debug APK is missing.' }
+if ($destinationRoot.Equals($windows, [StringComparison]::OrdinalIgnoreCase) -or
+    $destinationRoot.StartsWith($windows.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'OutputRoot must not be inside the Windows distribution.'
+}
+
+$package = Join-Path $destinationRoot ('reader-offline-demo-' + [Guid]::NewGuid().ToString('N'))
+if (Test-Path -LiteralPath $package) { throw 'Package destination already exists.' }
+New-Item -ItemType Directory -Path $package -ErrorAction Stop | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $package 'demo') -ErrorAction Stop | Out-Null
+Copy-Item -LiteralPath $windows -Destination (Join-Path $package 'windowsApp') -Recurse -ErrorAction Stop
+Copy-Item -LiteralPath $apk -Destination (Join-Path $package 'androidApp-debug.apk') -ErrorAction Stop
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../demo/reader-course-sample.md') -Destination (Join-Path $package 'demo/reader-course-sample.md') -ErrorAction Stop
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../demo/README.md') -Destination (Join-Path $package 'demo/README.md') -ErrorAction Stop
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'launch-offline-demo.ps1') -Destination (Join-Path $package 'launch-offline-demo.ps1') -ErrorAction Stop
+Write-Output "Offline demo package: $package"
