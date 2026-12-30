@@ -166,6 +166,10 @@ Android 15（API 35）增加 PDF「全文查找」：在隔离进程中有界扫
 
 在指定在线模拟器上，用 JDK 21、Maven、Gradle 和 `adb` 从仓库根运行 `./product/scripts/test-android-loopback-sync.ps1 -EmulatorSerial emulator-5560`。脚本也接受显式的 `-Adb`、`-AppApk` 和 `-TestApk`；只设置和撤销本次拥有的反向映射。两个合成会话经实际 Spring HTTP 和隔离 PostgreSQL 检查待发重开、发送前未写入、确认后另一会话可读（PV-A46）。这不是 Windows ↔ Android 联调、正式账号同步或真实设备发布验收。
 
+添加 `-CrossPlatform` 可复现 Windows ↔ Android 环回联调（PV-C08）。Windows JVM 客户端与 API 34 Android `syncLab` 在同一隔离 Spring/PostgreSQL 里分别使用合成会话：Windows 显式发送 50%，Android 只读查看后显式发送 100%，Windows 重开后拉取 100%；两端本机续读位置不变。`syncLab` 的「查看远端进度（只读）」仅用于已绑定的合成文档，不发送进度，也不应用远端位置。正式网关与账号不在此验收内。
+
+`gradle -p product/client :windowsApp:test --tests reader.windows.sync.LostAcknowledgementReplayTest` 在合成故障夹具中验证提交后响应丢失：重开仍用原操作 ID 和请求重放，成功时确认；重放遇冲突时保留受阻和未确认状态（PV-W44）。这不证明跨纪元可自动确认。
+
 长段落的命中若离段首较远，Android 打开结果时显示命中附近片段并高亮；点按原段落仍从段首阅读，笔记和续读锚点不变（PV-A38）。
 
 选中 Android 正文段落后，可在该段的已保存笔记旁点「编辑笔记」。保存只更新正文，保留原笔记 ID、文档与段落；若原正文已变化或笔记已不存在，不覆盖。后续新建的导出快照读取更新后的正文，已经生成的快照保持不变（PV-A23）。
@@ -200,6 +204,6 @@ GitHub Actions 的 [Product CI](../.github/workflows/ci.yml) 在 `main` 的推�
 ## 一期后续验收门槛
 
 1. **文档与检索**：继续验收 Android 私有 PDF 的真实设备与文件提供方、API 35 跨页查找与持久索引的正向设备路径、OCR、跨端引用坐标，以及双端中文金标和资源门槛。Windows 图形预览只定位到页；全文与向量候选的合成夹具（PV-W21）不代表真实语义收益，真实端侧嵌入和自动建索引未接入。
-2. **双端持久任务与同步**：Android 默认 APK 支持本机草稿；`syncLab` 已用合成数据走通显式进度发送，正式账号、正式 HTTPS 网关与 Windows ↔ Android 验收仍未接入。继续完善笔记同步、冲突副本、撤权、响应丢失和长期离线重基，按批准的 tombstone 策略验收删除；新版导出仍需真机、其他 SAF 提供方、release 升级和实际写入中断验收。
+2. **双端持久任务与同步**：Android 默认 APK 支持本机草稿；Windows ↔ Android 已完成合成阅读进度环回，正式账号和正式 HTTPS 网关仍未接入。继续完善笔记同步、冲突副本、撤权、双端真实链路的响应丢失和长期离线重基，按批准的 tombstone 策略验收删除；新版导出仍需真机、其他 SAF 提供方、release 升级和实际写入中断验收。
 3. **模型与问答**：按[开发决策 RD-06](../docs/开发追踪/01-产品开发决策记录.md#rd-06专用项目核验与真实试点放行)核对首选专用项目的固定版本、实际计费、数据政策与授权，再接入真实模型；当前只有演示问答和环回试点验证，真实弱网与引用评测仍待验收。
 4. **部署与安全**：可用[同步默认停用预检](server/ops/sync-gate-preflight.md)核对脱敏的配置声明；该检查不证明实际运行状态或恢复条件。确认正式账户、TLS 终止、限速、密钥轮换、数据库角色隔离、内容无关日志及保留策略；验证真实部署、设备与升级矩阵。当前未达到生产上线或一期全量验收。
