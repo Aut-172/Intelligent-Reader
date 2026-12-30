@@ -98,6 +98,13 @@ java -jar product/server/target/reader-server-0.1.0-SNAPSHOT.jar
 
 `200 PILOT_PREVIEW_AVAILABLE` 仅表示本地预览条件满足，不证明计数服务可用、密钥有效或供应商已验证。预算必须单独启用并核验价格。环回 `/count` 计数服务需按完整出站 JSON 返回 SHA-256 和精确输入 token 数；哈希绑定不能证明计数规则正确。计数服务及专用项目的版本、价格、政策和授权仍需按 RD-06 核验，不能凭环境变量或测试结果放行真实调用。离线核验：`mvn -o -B -f product/server/pom.xml '-Dtest=PilotAdminControllerTest,PilotAdminServiceTest,PilotInputCounterTest,SyntheticPilotTest' test`。
 
+#### Windows 真实问答试点入口
+
+- 仅限已经核验并放行的本机试点。服务端使用环回监听、配置 PostgreSQL 和迁移，按 RD-06 设置 `READER_PILOT_ENABLED=true`、`READER_PILOT_RELEASE_REFERENCE`、`READER_PILOT_TOKEN_RULE_REFERENCE`、`READER_PILOT_COUNTER_URL`；由服务端进程读取 `PACKY_AZURE_API_KEY`。不要使用占位计数或价格开启试点。
+- 桌面和服务端都通过 `READER_PILOT_OPERATOR_SECRET` 获取同一个专用操作者密钥（至少 32 字符），桌面不需要模型密钥。启动 Windows 普通客户端前设置 `READER_ALLOW_LIVE_PILOT=true`；用 `READER_GATEWAY_URL` 指定环回地址，默认 `http://127.0.0.1:8080`。不要使用离线演示启动器。
+- 在右侧「智能问答」选择「真实问答试点」，阅读外发目标和固定样本后确认；预览五分钟后失效，每次确认只提交一次。它不读取当前文档、搜索结果或问答输入框，也不会用模拟内容替代失败的模型回答。
+- 普通文档仍走本地检索和显式开启的本机模拟问答。单次真实探针通过不等于允许桌面试点或文库摘录外发。
+
 `SyntheticPilotOperator` 可在内部离线演练固定样例的人为确认，使用独立预览类型，不触发传输或计费，也不构成真实调用授权（PV-S20）。
 
 按[开发决策 RD-05](../docs/开发追踪/01-产品开发决策记录.md#rd-05试点供应方优先级)，首选 `https://cf.api.fan/v1` / `gpt-6-sol`。`PackyPilotTransport` 只接受固定合成样本，使用 Java HTTP 客户端将 JSON POST 到 `https://cf.api.fan/v1/responses`，不使用 `/chat/completions`；限制响应大小，不跟进 3xx 或重试失败请求。`PilotResponsesCodec` 拒绝模型不一致、截断、拒答和非预期输出。测试使用假凭据和网络替身；设置 `PACKY_AZURE_API_KEY` 不会开启联网。执行 `mvn -B -f product/server/pom.xml '-Dtest=PackyPilotTransportTest,PilotResponsesCodecTest,SyntheticPilotTest' test`；结果不代表供应方已经互通或快照已锁定。

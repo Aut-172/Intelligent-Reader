@@ -9,6 +9,8 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URI;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.stereotype.Component;
@@ -54,7 +56,7 @@ class LiveSyntheticPilotOperatorTest {
         var operator = stage();
         var preview = operator.preview();
         var foreign = stage().preview();
-        var forged = new LiveSyntheticPilotOperator.Preview(preview.sample(), config);
+        var forged = new LiveSyntheticPilotOperator.Preview(preview.sample(), config, preview.expiresAt());
         assertThat(SyntheticPilot.isApprovedSample(preview.request())).isTrue();
         assertThat(preview.request().store()).isFalse();
         assertThat(preview.request().background()).isFalse();
@@ -95,6 +97,21 @@ class LiveSyntheticPilotOperatorTest {
         ordered.verify(budget).reserve(preview.attemptId());
         ordered.verify(transport).send(preview.request());
         ordered.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void expiredApprovalNeverCountsReservesOrSends() {
+        Instant stagedAt = Instant.parse("2026-12-30T09:00:00Z");
+        var clock = mock(Clock.class);
+        when(clock.instant()).thenReturn(stagedAt);
+        var operator = LiveSyntheticPilotOperator.stage(budget, counter, transport, config, clock);
+        var preview = operator.preview();
+        when(clock.instant()).thenReturn(preview.expiresAt());
+
+        assertThat(operator.run(preview, preview.attemptId(), LiveSyntheticPilotOperator.ACKNOWLEDGEMENT).status())
+                .isEqualTo(SyntheticPilot.Status.CONFIRMATION_REQUIRED);
+        assertThat(operator.preview()).isNull();
+        verifyNoInteractions(counter, budget, transport);
     }
 
     @Test

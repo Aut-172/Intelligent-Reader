@@ -6,6 +6,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import java.util.UUID;
+import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -46,5 +48,40 @@ class PilotAdminControllerTest {
         mvc.perform(post("/internal/pilot/preview").header("X-Pilot-Operator-Secret", secret))
                 .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.budgetGate").value("DISABLED"));
         verify(service, never()).run(any(), any());
+    }
+
+    @Test
+    void exposesFixedPreviewAndAnswerThroughTheDesktopContract() throws Exception {
+        String secret = "local-operator-secret";
+        when(service.authorized("127.0.0.1", secret)).thenReturn(true);
+        var gate = new PilotAdminService.Gate("PILOT_PREVIEW_AVAILABLE",
+                SyntheticPilotBudget.BudgetGate.BUDGET_CAPACITY_ONLY);
+        var sample = new SyntheticPilot(mock(SyntheticPilotBudget.class),
+                mock(SyntheticPilot.InputTokenCounter.class), mock(PackyPilotTransport.class))
+                .preview(SyntheticPilot.Sample.LANTERN_TEST);
+        var config = new LiveSyntheticPilotOperator.VerifiedProviderConfig(PackyPilotTransport.ENDPOINT,
+                SyntheticPilot.MODEL, "verified-release-record", "verified-count-record");
+        var preview = new LiveSyntheticPilotOperator.Preview(sample, config, Instant.MAX);
+        when(service.readiness()).thenReturn(gate);
+        when(service.preview()).thenReturn(new PilotAdminService.PreviewOutcome(gate, preview));
+        when(service.run(sample.attemptId(), LiveSyntheticPilotOperator.ACKNOWLEDGEMENT))
+                .thenReturn(new SyntheticPilot.Result(SyntheticPilot.Status.COMPLETED, "Five lanterns.", List.of("e1")));
+
+        mvc.perform(get("/internal/pilot/readiness").header("X-Pilot-Operator-Secret", secret))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value("PILOT_PREVIEW_AVAILABLE"));
+        mvc.perform(post("/internal/pilot/preview").header("X-Pilot-Operator-Secret", secret))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.attemptId").value(sample.attemptId().toString()))
+                .andExpect(jsonPath("$.request.model").value(SyntheticPilot.MODEL))
+                .andExpect(jsonPath("$.request.question").value(sample.request().question()))
+                .andExpect(jsonPath("$.request.evidence[0].id").value("e1"));
+        verify(service, never()).run(any(), any());
+        mvc.perform(post("/internal/pilot/run").header("X-Pilot-Operator-Secret", secret)
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"attemptId":"%s","acknowledgement":"%s"}
+                                """.formatted(sample.attemptId(), LiveSyntheticPilotOperator.ACKNOWLEDGEMENT)))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.answer").value("Five lanterns."))
+                .andExpect(jsonPath("$.citationRefs[0]").value("e1"));
     }
 }

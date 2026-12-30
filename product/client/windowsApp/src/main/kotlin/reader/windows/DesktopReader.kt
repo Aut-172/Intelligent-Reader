@@ -476,6 +476,12 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             ask.addActionListener { submitChatQuestion() }
             add(ask)
             add(cancelDemoButton)
+            add(JButton("真实问答试点（固定样本）").apply {
+                styleButton(this)
+                isEnabled = !offlineDemo && System.getenv("READER_ALLOW_LIVE_PILOT") == "true"
+                toolTipText = "仅发送固定合成样本；不使用上方输入、文档或本地检索结果"
+                addActionListener { startLivePilot(this) }
+            })
             add(chatSources)
         }
         chatQuestion.font = ReaderPalette.interfaceFont
@@ -511,6 +517,86 @@ private class DesktopReader(private val database: Path, private val offlineDemo:
             return
         }
         askDemoWithInputs(document, question, question, chatAcross.isSelected)
+    }
+
+    private fun startLivePilot(button: JButton) {
+        button.isEnabled = false
+        chatHistory.append("\n真实问答试点：正在检查本机网关并获取固定样本预览…\n")
+        object : SwingWorker<Pair<LivePilotClient, com.fasterxml.jackson.databind.JsonNode>, Unit>() {
+            override fun doInBackground(): Pair<LivePilotClient, com.fasterxml.jackson.databind.JsonNode> {
+                val client = LivePilotClient()
+                val readiness = client.readiness()
+                check(readiness.path("code").asText() == "PILOT_PREVIEW_AVAILABLE") {
+                    "试点未就绪：${readiness.path("code").asText()}"
+                }
+                return client to client.preview()
+            }
+
+            override fun done() {
+                val prepared = try { get() } catch (failure: Exception) {
+                    val gate = failure.cause?.message?.takeIf { it.matches(Regex("试点未就绪：PILOT_[A-Z_]+")) }
+                    chatHistory.append("${gate ?: "真实问答试点未就绪；请检查本机网关及试点配置。"}\n")
+                    button.isEnabled = true
+                    return
+                }
+                val (client, preview) = prepared
+                val request = preview.path("request")
+                val evidence = request.path("evidence")
+                if (request.path("model").asText() != "gpt-6-sol" ||
+                    request.path("question").asText() != "How many test lanterns were counted?" ||
+                    evidence.size() != 1 || evidence[0].path("id").asText() != "e1" ||
+                    evidence[0].path("text").asText() != "The fictional test team counted five lanterns." ||
+                    preview.path("attemptId").asText().isBlank()) {
+                    chatHistory.append("固定样本预览不符合预期，已拒绝真实请求。\n")
+                    button.isEnabled = true
+                    return
+                }
+                val summary = JTextArea("用途：仅验证真实模型问答连通性，不发送打开的文档、输入的问题或检索证据。\n" +
+                    "本机网关：${client.endpoint}/run\n" +
+                    "上游目标：https://cf.api.fan/v1/responses\n" +
+                    "模型：${request.path("model").asText()}\n" +
+                    "固定问题：${request.path("question").asText()}\n" +
+                    "固定证据 e1：${evidence[0].path("text").asText()}\n\n" +
+                    "确认后才会发送一次固定合成样本；可能产生真实费用。")
+                summary.isEditable = false
+                summary.lineWrap = true
+                summary.wrapStyleWord = true
+                summary.font = ReaderPalette.interfaceFont
+                summary.background = ReaderPalette.paper
+                summary.foreground = ReaderPalette.ink
+                summary.border = EmptyBorder(12, 12, 12, 12)
+                val decision = JOptionPane.showOptionDialog(window, JScrollPane(summary).apply {
+                    preferredSize = Dimension(550, 250)
+                    styleReaderScrollPane(this)
+                }, "真实问答试点：确认固定样本", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
+                    null, arrayOf("确认发送", "取消"), "取消")
+                if (decision != 0) {
+                    chatHistory.append("已取消真实请求，未发送样本。\n")
+                    button.isEnabled = true
+                    return
+                }
+                chatHistory.append("正在执行一次固定样本真实问答…\n")
+                object : SwingWorker<com.fasterxml.jackson.databind.JsonNode, Unit>() {
+                    override fun doInBackground() = client.run(preview.path("attemptId").asText())
+                    override fun done() {
+                        try {
+                            val result = get()
+                            if (result.path("status").asText() == "COMPLETED") {
+                                val refs = result.path("citationRefs")
+                                val verified = refs.isArray && refs.size() == 1 && refs[0].asText() == "e1"
+                                if (verified) chatHistory.append("真实问答：${result.path("answer").asText()}\n" +
+                                    "引用已核验：e1（固定合成证据）\n")
+                                else chatHistory.append("引用未通过客户端核验，已隐藏答案。\n")
+                            } else chatHistory.append("真实问答未完成：${result.path("status").asText()}\n")
+                        } catch (_: Exception) {
+                            chatHistory.append("真实问答请求失败，请检查本机网关。\n")
+                        } finally {
+                            button.isEnabled = true
+                        }
+                    }
+                }.execute()
+            }
+        }.execute()
     }
 
     private fun updateAnnotationAction() {

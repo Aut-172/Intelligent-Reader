@@ -85,7 +85,11 @@ final class PilotAdminService {
             return SyntheticPilot.Result.fallback(SyntheticPilot.Status.CONFIRMATION_REQUIRED);
         }
         var pending = operator.preview();
-        if (pending == null || !pending.attemptId().equals(attemptId)
+        if (pending == null) {
+            closePending();
+            return SyntheticPilot.Result.fallback(SyntheticPilot.Status.CONFIRMATION_REQUIRED);
+        }
+        if (!pending.attemptId().equals(attemptId)
                 || !LiveSyntheticPilotOperator.ACKNOWLEDGEMENT.equals(acknowledgement)) {
             return SyntheticPilot.Result.fallback(SyntheticPilot.Status.CONFIRMATION_REQUIRED);
         }
