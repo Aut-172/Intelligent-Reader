@@ -27,6 +27,7 @@ class PdfPreviewActivity : Activity() {
     private lateinit var scroll: ScrollView
     private lateinit var locationInput: EditText
     private lateinit var locationButton: Button
+    private lateinit var previousLocation: Button
     private lateinit var locationStatus: TextView
     private lateinit var previous: Button
     private lateinit var next: Button
@@ -151,6 +152,15 @@ class PdfPreviewActivity : Activity() {
         }
         locationRow.addView(locationButton)
         content.addView(locationRow)
+        previousLocation = Button(this).apply {
+            text = "上一处匹配"
+            setOnClickListener {
+                if (locationMatches.isEmpty() || !isNavigationAvailable() || locating) return@setOnClickListener
+                locationIndex = (locationIndex - 1 + locationMatches.size) % locationMatches.size
+                showLocation()
+            }
+        }
+        content.addView(previousLocation)
         locationStatus = TextView(this).apply {
             if (Build.VERSION.SDK_INT < 35) text = "本机页内定位需要 Android 15（API 35）；图片预览仍可使用"
         }
@@ -370,7 +380,7 @@ class PdfPreviewActivity : Activity() {
     private fun showLocation() {
         val bounds = locationMatches[locationIndex]
         image.showLocation(bounds)
-        locationStatus.text = "本页匹配 ${locationIndex + 1} / ${locationMatches.size}${if (locationTruncated) "（结果已截断）" else ""}；再次点击定位跳到下一处"
+        locationStatus.text = "本页匹配 ${locationIndex + 1} / ${locationMatches.size}${if (locationTruncated) "（结果已截断）" else ""}；再次点击定位跳到下一处，可点击上一处匹配返回"
         image.post {
             if (bitmap != null && locationMatches.getOrNull(locationIndex) === bounds) {
                 scroll.smoothScrollTo(0, (image.top + image.locationTop(bounds.first()) - scroll.height / 2).toInt().coerceAtLeast(0))
@@ -403,6 +413,7 @@ class PdfPreviewActivity : Activity() {
         pageInput.isEnabled = false
         goToPage.isEnabled = false
         locationButton.isEnabled = false
+        previousLocation.isEnabled = false
         locationInput.isEnabled = false
         bookmarkButton.isEnabled = false
         bookmarkList.removeAllViews()
@@ -461,6 +472,7 @@ class PdfPreviewActivity : Activity() {
         importButton.isEnabled = !importing && selected != null && savedId == null && pageCount > 0
         textButton.isEnabled = !importing && requestedPage == null && bitmap != null
         locationButton.isEnabled = Build.VERSION.SDK_INT >= 35 && !importing && !locating && requestedPage == null && bitmap != null
+        previousLocation.isEnabled = !locating && isNavigationAvailable() && bitmap != null && locationMatches.isNotEmpty()
         locationInput.isEnabled = Build.VERSION.SDK_INT >= 35 && !importing && requestedPage == null && bitmap != null
         bookmarkButton.isEnabled = savedId != null && isNavigationAvailable() && bitmap != null
         refreshBookmarks()

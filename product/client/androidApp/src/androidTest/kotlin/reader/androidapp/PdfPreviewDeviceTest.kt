@@ -103,7 +103,11 @@ class PdfPreviewDeviceTest {
         try {
             repeat(2) { index ->
                 val page = document.startPage(PdfDocument.PageInfo.Builder(320, 480, index + 1).create())
-                if (index == 0) page.canvas.drawText("Needle here", 20f, 50f, Paint().apply { textSize = 22f })
+                if (index == 0) {
+                    val paint = Paint().apply { textSize = 22f }
+                    page.canvas.drawText("Needle here", 20f, 50f, paint)
+                    page.canvas.drawText("Needle again", 20f, 100f, paint)
+                }
                 document.finishPage(page)
             }
             file.outputStream().use { document.writeTo(it) }
@@ -115,6 +119,7 @@ class PdfPreviewDeviceTest {
             activity = instrumentation.startActivitySync(Intent(context, PdfPreviewActivity::class.java)
                 .setData(Uri.fromFile(file)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as PdfPreviewActivity
             val button = PdfPreviewActivity::class.java.getDeclaredField("locationButton").apply { isAccessible = true }.get(activity) as Button
+            val previousLocation = PdfPreviewActivity::class.java.getDeclaredField("previousLocation").apply { isAccessible = true }.get(activity) as Button
             val input = PdfPreviewActivity::class.java.getDeclaredField("locationInput").apply { isAccessible = true }.get(activity) as EditText
             val status = PdfPreviewActivity::class.java.getDeclaredField("locationStatus").apply { isAccessible = true }.get(activity) as TextView
             val next = PdfPreviewActivity::class.java.getDeclaredField("next").apply { isAccessible = true }.get(activity) as Button
@@ -126,6 +131,7 @@ class PdfPreviewDeviceTest {
             assertTrue("page did not render", next.isEnabled)
             if (Build.VERSION.SDK_INT < 35) {
                 assertTrue(!button.isEnabled)
+                assertTrue(!previousLocation.isEnabled)
                 assertTrue(status.text.contains("API 35"))
             } else {
                 instrumentation.runOnMainSync { input.setText("Needle"); button.performClick() }
@@ -136,9 +142,16 @@ class PdfPreviewDeviceTest {
                 }
                 assertTrue("location did not complete: ${status.text}", status.text.contains("本页匹配"))
                 instrumentation.runOnMainSync {
+                    assertTrue(previousLocation.isEnabled)
+                    assertTrue(status.text.toString(), status.text.contains("1 / 2"))
+                    previousLocation.performClick()
+                    assertTrue(status.text.toString(), status.text.contains("2 / 2"))
+                    button.performClick()
+                    assertTrue(status.text.contains("1 / 2"))
                     next.performClick()
                     assertEquals("", status.text.toString())
                     assertTrue(!button.isEnabled)
+                    assertTrue(!previousLocation.isEnabled)
                 }
             }
         } finally {
