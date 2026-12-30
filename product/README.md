@@ -83,7 +83,20 @@ java -jar product/server/target/reader-server-0.1.0-SNAPSHOT.jar
 - 演示服务取消先固化终态，再移除排队任务或尝试中断运行线程。适配器即使迟到返回，答案也不会覆盖 `cancelled`；已完成答案保持不变。此验证不表示真实供应商已停止生成或计费（PV-S09）。
 - `READER_AUDIT_RETENTION_DAYS=0`（默认）不启用审计清理。只有确认保留策略后才设正值；它不决定同步 tombstone 的期限。
 
-真实模型试点尚未放行。`/internal/pilot/preview` 与 `/internal/pilot/run` 是独立于演示 API 的服务端管理员入口，默认关闭，仅接受环回来源及专用操作者密钥；预览固定合成样本，运行还需匹配一次性尝试 ID 和明确确认。预算必须单独启用并核验价格。环回 `/count` 计数服务需按完整出站 JSON 返回 SHA-256 和精确输入 token 数；哈希绑定不能证明计数规则正确，计数服务及专用项目的版本、价格、政策和授权仍需按 RD-06 独立核验，不能凭环境变量或测试结果放行真实调用。离线核验：`mvn -o -B -f product/server/pom.xml '-Dtest=PilotAdminControllerTest,PilotAdminServiceTest,PilotInputCounterTest,SyntheticPilotTest' test`。
+本机问答验证：`mvn -o -B -f product/server/pom.xml '-Dtest=AiGatewayLoopbackTest' test`。测试启动临时 PostgreSQL 和随机环回端口，验证合成账号登录、提交问答、SSE 终态和最终结果；不启动桌面应用，也不调用真实模型。手动联调仍需按上文启用网关及桌面，并在启动桌面的同一终端设置短期令牌。无法连接时先检查本机网关和指定端口；`401` 检查令牌，`503 MODEL_NOT_CONFIGURED` 检查服务端演示开关。
+
+真实模型试点尚未放行。`/internal/pilot/readiness`（GET）、`/internal/pilot/preview` 与 `/internal/pilot/run`（POST）是独立于演示 API 的服务端管理员入口，默认关闭，不应经反向代理暴露。它们仅接受环回来源和通过 `X-Pilot-Operator-Secret` 提交的专用操作者密钥；预览固定合成样本，运行还需匹配一次性尝试 ID 和明确确认。
+
+`readiness` 仅读取本地状态，不创建预览、不连接计数服务或供应商、不预占预算。未授权返回 `403 PILOT_CLOSED`；已授权但未满足条件时按顺序返回首个 `503` 原因：
+
+| 诊断码 | 检查项 |
+| --- | --- |
+| `PILOT_BUDGET_BLOCKED` | 结合 `budgetGate` 检查账本是否可读、是否启用、价格是否核验、额度是否足够。 |
+| `PILOT_VERIFICATION_REFERENCES_MISSING` | 缺少经核验的放行记录或计数规则记录；不要用占位值。 |
+| `PILOT_COUNTER_URL_INVALID` | 计数地址必须为 `http://127.0.0.1:<端口>/count`。 |
+| `PILOT_CREDENTIAL_MISSING_OR_INVALID` | 检查服务进程中 `PACKY_AZURE_API_KEY` 是否存在且符合 Bearer 格式，不打印其值。 |
+
+`200 PILOT_PREVIEW_AVAILABLE` 仅表示本地预览条件满足，不证明计数服务可用、密钥有效或供应商已验证。预算必须单独启用并核验价格。环回 `/count` 计数服务需按完整出站 JSON 返回 SHA-256 和精确输入 token 数；哈希绑定不能证明计数规则正确。计数服务及专用项目的版本、价格、政策和授权仍需按 RD-06 核验，不能凭环境变量或测试结果放行真实调用。离线核验：`mvn -o -B -f product/server/pom.xml '-Dtest=PilotAdminControllerTest,PilotAdminServiceTest,PilotInputCounterTest,SyntheticPilotTest' test`。
 
 `SyntheticPilotOperator` 可在内部离线演练固定样例的人为确认，使用独立预览类型，不触发传输或计费，也不构成真实调用授权（PV-S20）。
 

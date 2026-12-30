@@ -36,7 +36,10 @@ class PilotAdminServiceTest {
         when(budget.inspect()).thenReturn(new SyntheticPilotBudget.BudgetSnapshot(
                 SyntheticPilotBudget.BudgetGate.PRICING_UNVERIFIED, 0, 0, null));
 
-        assertThat(service.preview()).isNull();
+        var outcome = service.preview();
+        assertThat(outcome.preview()).isNull();
+        assertThat(outcome.gate()).isEqualTo(new PilotAdminService.Gate("PILOT_BUDGET_BLOCKED",
+                SyntheticPilotBudget.BudgetGate.PRICING_UNVERIFIED));
         assertThat(service.run(oldAttempt, LiveSyntheticPilotOperator.ACKNOWLEDGEMENT).status())
                 .isEqualTo(SyntheticPilot.Status.CONFIRMATION_REQUIRED);
         verify(budget).inspect();
@@ -47,10 +50,25 @@ class PilotAdminServiceTest {
     @Test
     void disabledServiceNeverInspectsBudgetOrStages() {
         var service = service(false, "a".repeat(32));
-        assertThat(service.preview()).isNull();
+        assertThat(service.preview().gate().code()).isEqualTo("PILOT_CLOSED");
         assertThat(service.run(UUID.randomUUID(), LiveSyntheticPilotOperator.ACKNOWLEDGEMENT).status())
                 .isEqualTo(SyntheticPilot.Status.CONFIRMATION_REQUIRED);
         verifyNoInteractions(budget);
+    }
+
+    @Test
+    void reportsMissingVerificationAndBadCounterUrlWithoutStaging() {
+        when(budget.inspect()).thenReturn(new SyntheticPilotBudget.BudgetSnapshot(
+                SyntheticPilotBudget.BudgetGate.BUDGET_CAPACITY_ONLY, 0, 0, 1L));
+        var missingVerification = new PilotAdminService(budget, new ObjectMapper(), true, "a".repeat(32),
+                "", "token-rule-record", "http://127.0.0.1:8111/count");
+        assertThat(missingVerification.readiness().code()).isEqualTo("PILOT_VERIFICATION_REFERENCES_MISSING");
+        var invalidCounter = new PilotAdminService(budget, new ObjectMapper(), true, "a".repeat(32),
+                "release-record", "token-rule-record", "http://127.0.0.1:65536/count");
+        assertThat(invalidCounter.preview().gate().code()).isEqualTo("PILOT_COUNTER_URL_INVALID");
+        assertThat(invalidCounter.run(UUID.randomUUID(), LiveSyntheticPilotOperator.ACKNOWLEDGEMENT).status())
+                .isEqualTo(SyntheticPilot.Status.CONFIRMATION_REQUIRED);
+        verify(budget, never()).reserve(any());
     }
 
     private PilotAdminService service(boolean enabled, String secret) {

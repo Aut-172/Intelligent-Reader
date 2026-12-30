@@ -16,6 +16,7 @@ final class PilotAdminService {
     private final Settings settings;
     private LiveSyntheticPilotOperator operator;
     private PilotHttpExchange exchange;
+    private PilotInputCounter counter;
 
     PilotAdminService(SyntheticPilotBudget budget, ObjectMapper mapper,
             @Value("${reader.pilot.enabled:false}") boolean enabled,
@@ -37,27 +38,44 @@ final class PilotAdminService {
                 suppliedSecret.getBytes(StandardCharsets.UTF_8));
     }
 
-    SyntheticPilotBudget.BudgetSnapshot budget() {
-        return budget.inspect();
+    Gate readiness() {
+        if (!settings.enabled()) return new Gate("PILOT_CLOSED", null);
+        var budgetGate = budget.inspect().gate();
+        if (budgetGate != SyntheticPilotBudget.BudgetGate.BUDGET_CAPACITY_ONLY) {
+            return new Gate("PILOT_BUDGET_BLOCKED", budgetGate);
+        }
+        if (settings.releaseReference().isBlank() || settings.tokenRuleReference().isBlank()) {
+            return new Gate("PILOT_VERIFICATION_REFERENCES_MISSING", budgetGate);
+        }
+        try {
+            if (!PilotInputCounter.isCounterEndpoint(URI.create(settings.counterUrl()))) {
+                return new Gate("PILOT_COUNTER_URL_INVALID", budgetGate);
+            }
+        } catch (IllegalArgumentException exception) {
+            return new Gate("PILOT_COUNTER_URL_INVALID", budgetGate);
+        }
+        if (!PackyPilotTransport.hasBearerSyntax(System.getenv("PACKY_AZURE_API_KEY"))) {
+            return new Gate("PILOT_CREDENTIAL_MISSING_OR_INVALID", budgetGate);
+        }
+        return new Gate("PILOT_PREVIEW_AVAILABLE", budgetGate);
     }
 
-    synchronized LiveSyntheticPilotOperator.Preview preview() {
+    synchronized PreviewOutcome preview() {
         closePending();
-        if (!settings.enabled() || budget.inspect().gate() != SyntheticPilotBudget.BudgetGate.BUDGET_CAPACITY_ONLY) {
-            return null;
-        }
+        Gate gate = readiness();
+        if (!gate.previewAvailable()) return new PreviewOutcome(gate, null);
         try {
             var config = new LiveSyntheticPilotOperator.VerifiedProviderConfig(PackyPilotTransport.ENDPOINT,
                     SyntheticPilot.MODEL, settings.releaseReference(), settings.tokenRuleReference());
-            var counter = new PilotInputCounter(URI.create(settings.counterUrl()), mapper);
+            counter = new PilotInputCounter(URI.create(settings.counterUrl()), mapper);
             String credential = System.getenv("PACKY_AZURE_API_KEY");
             exchange = new PilotHttpExchange(PackyPilotTransport.ENDPOINT);
             var transport = new PackyPilotTransport(new PilotResponsesCodec(mapper), exchange, credential);
             operator = LiveSyntheticPilotOperator.stage(budget, counter, transport, config);
-            return operator.preview();
+            return new PreviewOutcome(gate, operator.preview());
         } catch (RuntimeException exception) {
             closePending();
-            return null;
+            return new PreviewOutcome(new Gate("PILOT_PREVIEW_FAILED", gate.budgetGate()), null);
         }
     }
 
@@ -83,7 +101,15 @@ final class PilotAdminService {
         operator = null;
         if (exchange != null) exchange.close();
         exchange = null;
+        if (counter != null) counter.close();
+        counter = null;
     }
+
+    record Gate(String code, SyntheticPilotBudget.BudgetGate budgetGate) {
+        boolean previewAvailable() { return "PILOT_PREVIEW_AVAILABLE".equals(code); }
+    }
+
+    record PreviewOutcome(Gate gate, LiveSyntheticPilotOperator.Preview preview) { }
 
     private record Settings(boolean enabled, String operatorSecret, String releaseReference,
                             String tokenRuleReference, String counterUrl) { }

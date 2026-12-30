@@ -20,12 +20,16 @@ final class PackyPilotTransport implements SyntheticPilot.Transport {
     private final String credential;
 
     PackyPilotTransport(PilotResponsesCodec codec, Exchange exchange, String credential) {
-        if (credential == null || !BEARER.matcher(credential).matches()) {
+        if (!hasBearerSyntax(credential)) {
             throw new IllegalArgumentException("Pilot credential is missing or invalid");
         }
         this.codec = Objects.requireNonNull(codec);
         this.exchange = Objects.requireNonNull(exchange);
         this.credential = credential;
+    }
+
+    static boolean hasBearerSyntax(String credential) {
+        return credential != null && BEARER.matcher(credential).matches();
     }
 
     @Override

@@ -18,17 +18,14 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 
-final class PilotInputCounter implements SyntheticPilot.InputTokenCounter {
+final class PilotInputCounter implements SyntheticPilot.InputTokenCounter, AutoCloseable {
     private final URI endpoint;
     private final PilotResponsesCodec codec;
     private final ObjectMapper mapper;
     private final HttpClient client;
 
     PilotInputCounter(URI endpoint, ObjectMapper mapper) {
-        if (endpoint == null || !"http".equals(endpoint.getScheme())
-                || !"127.0.0.1".equals(endpoint.getHost()) || endpoint.getPort() < 1
-                || endpoint.getRawUserInfo() != null || endpoint.getRawQuery() != null
-                || endpoint.getRawFragment() != null || !"/count".equals(endpoint.getRawPath())) {
+        if (!isCounterEndpoint(endpoint)) {
             throw new IllegalArgumentException("Verified loopback counter endpoint required");
         }
         this.endpoint = endpoint;
@@ -37,6 +34,18 @@ final class PilotInputCounter implements SyntheticPilot.InputTokenCounter {
                 .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
         this.client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
                 .proxy(HttpClient.Builder.NO_PROXY).followRedirects(HttpClient.Redirect.NEVER).build();
+    }
+
+    static boolean isCounterEndpoint(URI endpoint) {
+        return endpoint != null && "http".equals(endpoint.getScheme()) && "127.0.0.1".equals(endpoint.getHost())
+                && endpoint.getPort() > 0 && endpoint.getPort() <= 65535 && endpoint.getRawUserInfo() == null
+                && endpoint.getRawQuery() == null && endpoint.getRawFragment() == null
+                && "/count".equals(endpoint.getRawPath());
+    }
+
+    @Override
+    public void close() {
+        client.shutdownNow();
     }
 
     @Override
