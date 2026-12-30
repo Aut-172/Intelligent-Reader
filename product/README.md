@@ -32,7 +32,7 @@ gradle -p product/client :windowsApp:run --args='gui'
 
 Windows 窗口导入完成后优先打开刚导入的文档；普通刷新仍保留原选择（PV-W41）。
 
-打开文档后点 `Outline` 可跳到当前版本的 Markdown 标题路径变化处，或具有已索引文本块的 PDF 页。目录最多显示前 500 项；未索引页不在目录中，这不是 PDF 图形预览（PV-W30）。
+打开文档后点 `Outline` 可跳到当前版本的 Markdown 标题路径变化处，或具有已索引文本块的 PDF 页。目录最多显示前 500 项；未索引页不在目录中（PV-W30）。`Preview PDF page` 则从当前版本的本地原始副本读取指定页，默认采用光标所在块的页码（如有），支持未索引页；仅显示页面，不声称高亮引用坐标（PV-W43）。
 
 本地演示网关按下文启用后，选中文档并点 `Demo ask`。输入检索词和问题后，界面预览问题与当前版本的一条摘录；确认后才提交，并展示答案、端侧引用核验状态和查询 ID。桌面入口仅接受 `http://127.0.0.1` 上的网关（默认端口 8080），不使用代理、不跟随重定向。演示默认关闭，日常本地检索不要求启动网关；真实模型接入状态不变（PV-W25）。
 
@@ -78,6 +78,8 @@ java -jar product/server/target/reader-server-0.1.0-SNAPSHOT.jar
 - `READER_AUDIT_RETENTION_DAYS=0`（默认）不启用审计清理。只有确认保留策略后才设正值；它不决定同步 tombstone 的期限。
 
 真实模型试点尚未放行：`SyntheticPilot` 是没有运行入口的内部组件，只构造固定合成预览。测试通过计数器和传输替身验证“确认 → 输入上限 → `SyntheticPilotBudget` 预占 → 发送 → 校验结构化输出与引用 ID”。试点与演示 API 隔离；没有实际网络客户端接入、本地精确计数器或操作者授权入口。核验方式：`mvn -B -f product/server/pom.xml '-Dtest=SyntheticPilotTest,SyntheticPilotBudgetTest' test`。
+
+`SyntheticPilotOperator` 可在内部离线演练固定样例的人为确认，使用独立预览类型，不触发传输或计费，也不构成真实调用授权（PV-S20）。
 
 按[开发决策 RD-05](../docs/开发追踪/01-产品开发决策记录.md#rd-05试点供应方优先级)，首选 `https://cf.api.fan/v1` / `gpt-6-sol`。`PackyPilotTransport` 只接受固定合成样本，生成发往固定 `/v1/responses` 的请求，限制响应大小，不跟进 3xx 或重试失败请求；`PilotResponsesCodec` 拒绝模型不一致、截断、拒答和非预期输出。测试使用假凭据和网络替身；设置 `PACKY_AZURE_API_KEY` 不会开启联网。执行 `mvn -B -f product/server/pom.xml '-Dtest=PackyPilotTransportTest,PilotResponsesCodecTest,SyntheticPilotTest' test`；结果不代表供应方已经互通或快照已锁定。
 
@@ -152,6 +154,10 @@ API 34 模拟器以独立 V3 数据库验证升级至 V4 时保留文档、笔�
 
 选中 TXT / Markdown 段落后，可显式加入「本机待发草稿」；SQLite V5 保留草稿，重开后可查看、逐项取消。同一文档、指纹和段落不重复保存，最多 50 条，满额不覆盖。普通续读不入队，草稿未绑定远端、不联网、不上传，不是 Android 跨端同步（PV-A40）。
 
+SQLite V6 增加供未来认证流程使用的精确版本绑定组件，查验副本字节与版本一致后才能保存绑定；只生成进度实体和最小载荷的本机预览。AndroidKeyStore 凭据组件独立验证，未接 UI、已认证的远端会话或网络传输，不改变草稿的离线边界（PV-A41/A42、PV-C07）。
+
+Android 15（API 35）增加 PDF「全文查找」：在隔离进程中有界扫描原生文字并列出命中页，可跳页后用既有页内定位高亮。达到时间或页命中上限明确显示部分结果；不做 OCR、持久索引或跨文件搜索。API 34 及以下继续提供页面图片预览（PV-A43）。
+
 长段落的命中若离段首较远，Android 打开结果时显示命中附近片段并高亮；点按原段落仍从段首阅读，笔记和续读锚点不变（PV-A38）。
 
 选中 Android 正文段落后，可在该段的已保存笔记旁点「编辑笔记」。保存只更新正文，保留原笔记 ID、文档与段落；若原正文已变化或笔记已不存在，不覆盖。后续新建的导出快照读取更新后的正文，已经生成的快照保持不变（PV-A23）。
@@ -179,11 +185,13 @@ gradle -p product/client -Pandroid :androidApp:testDebugUnitTest --tests reader.
 
 GitHub Actions 的 [Product CI](../.github/workflows/ci.yml) 在 `main` 的推送和拉取请求中并行运行服务端 Maven `verify`、Windows 与共享核心 Gradle 测试及分发构建、Android 单测/lint/应用与测试 APK 构建。Windows 分发构建后执行 `./product/scripts/test-windows-demo.ps1`，只用合成资料和临时 SQLite 库验证离线主流程（PV-CI05）。CI 不连接设备、调用真实模型或部署；自动构建测试 APK 不等于通过设备验收。
 
+[Loopback Sync / manual](../.github/workflows/loopback-sync.yml) 可手动运行 Windows 双客户端真实 HTTP 联调，使用进程内测试引导的隔离 PostgreSQL 与合成进度，不需要外部账号，也不进入普通推送的 CI（PV-CI06）。
+
 `main` 的推送或手动构建通过对应任务后，在该次运行的 Artifacts 区可下载 `reader-windows-development` 和 `reader-android-debug`，保留 7 天（PV-CI04）。Windows 解压后用 JDK 21 运行 `bin/windowsApp.bat gui`；Android 为 CI 调试签名，可能不能覆盖由本机或其他批次签名的 APK。为保留本机数据，不要为了安装 CI 版本而卸载已有应用。
 
 ## 一期后续验收门槛
 
-1. **文档与检索**：继续验收 Android PDF 私有导入的真实设备与文件提供方、OCR 与跨端引用锚点，以及双端中文金标和资源门槛。API 35 模拟器已验证当前页原生文字定位；Android 私有 PDF 不参与索引。Windows OCR 只补足无文本 PDF 页面，不提供图形预览；Windows 已验证全文与向量候选的排序融合，接收显式嵌入的索引原型可选用独立 SQLite 文件保存，未接入真实嵌入模型、自动建索引、默认检索或问答。合成中文夹具验证内存索引与 SQLite 重开后的排序和指标一致（PV-W21），不代表真实语义收益。
-2. **双端持久任务与同步**：Android 持久导入、笔记导出及未绑定的进度草稿已接入；新版导出仍需验证真机和其他 SAF 提供方、release 覆盖升级及写入中断。Android 远端绑定、网络同步和系统凭据存储尚未接入。继续完善本地事务 outbox、冲突副本、撤权、同步重放和长期离线重基；按批准的 tombstone 保留策略验证删除。不得把服务端当前的冲突拒绝当作完整冲突处理。
+1. **文档与检索**：继续验收 Android PDF 私有导入的真实设备与文件提供方、API 35 跨页原生文字查找的正向设备路径、OCR、跨端引用坐标，以及双端中文金标和资源门槛。Android 私有 PDF 尚不参与索引，Windows 图形预览只定位到页。Windows 已验证全文与向量候选排序融合，但未接入真实嵌入模型、自动建索引、默认检索或问答；合成夹具（PV-W21）不代表真实语义收益。
+2. **双端持久任务与同步**：Android 持久导入、笔记导出、本机草稿可用，已有本机版本绑定、最小预览及平台凭据组件；正式认证绑定 UI 和网络同步未接入。新版导出仍需验收真机、其他 SAF 提供方、release 覆盖升级及实际写入中断。继续完善事务待发队列、冲突副本、撤权、同步重放和长期离线重基；按批准的 tombstone 策略验证删除。不得把服务端当前的冲突拒绝当作完整冲突处理。
 3. **模型与问答**：按[开发决策 RD-06](../docs/开发追踪/01-产品开发决策记录.md#rd-06专用项目核验与真实试点放行)核对首选专用项目的固定版本、实际计费、数据政策与授权，再接入真实模型；当前只有演示问答和环回试点验证，真实弱网与引用评测仍待验收。
-4. **部署与安全**：确认正式账户、TLS 终止、限速、密钥轮换、数据库角色隔离、内容无关日志及保留策略；验证真实部署、设备与升级矩阵。当前未达到生产上线或一期全量验收。
+4. **部署与安全**：可用[同步默认停用预检](server/ops/sync-gate-preflight.md)核对脱敏的配置声明；该检查不证明实际运行状态或恢复条件。确认正式账户、TLS 终止、限速、密钥轮换、数据库角色隔离、内容无关日志及保留策略；验证真实部署、设备与升级矩阵。当前未达到生产上线或一期全量验收。
