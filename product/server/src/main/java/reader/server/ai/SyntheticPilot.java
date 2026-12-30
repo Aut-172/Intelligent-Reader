@@ -30,10 +30,13 @@ final class SyntheticPilot {
     }
 
     Preview preview(Sample sample) {
-        Request request = switch (sample) {
+        return new Preview(UUID.randomUUID(), sampleRequest(sample));
+    }
+
+    static Request sampleRequest(Sample sample) {
+        return switch (sample) {
             case LANTERN_TEST -> LANTERN_REQUEST;
         };
-        return new Preview(UUID.randomUUID(), request);
     }
 
     static boolean isApprovedSample(Request request) {
