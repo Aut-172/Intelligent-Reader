@@ -15,8 +15,17 @@ import android.text.Editable
 import android.text.InputFilter
 import android.text.Spannable
 import android.text.SpannableString
+import android.text.Selection
 import android.text.TextWatcher
 import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StrikethroughSpan
+import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
 import android.view.ViewGroup
 import android.view.Gravity
 import android.view.View
@@ -36,6 +45,7 @@ class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private lateinit var library: LocalLibrary
+    private lateinit var anchors: ReaderAnchorStore
     private var progressLabPanel: ProgressLabPanel? = null
     private lateinit var scheduler: WorkManager
     private lateinit var importWork: LiveData<List<WorkInfo>>
@@ -76,6 +86,7 @@ class MainActivity : Activity() {
     private var notes: List<LocalNote> = emptyList()
     private var selectedNotes: List<EditableNote> = emptyList()
     private var selectedOrdinal: Int? = null
+    private var selectedReaderText: String = ""
     private var noteGeneration = 0
     private var noteIndexGeneration = 0
     private var outlineGeneration = 0
@@ -88,6 +99,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         pendingExportTaskId = savedInstanceState?.getString(EXPORT_TASK_ID)
         library = LocalLibrary(applicationContext)
+        anchors = ReaderAnchorStore(applicationContext)
         scheduler = WorkManager.getInstance(applicationContext)
         importWork = scheduler.getWorkInfosByTagLiveData(IMPORT_WORK_TAG)
         exportWork = scheduler.getWorkInfosByTagLiveData(EXPORT_WORK_TAG)
@@ -151,12 +163,39 @@ class MainActivity : Activity() {
         selection = label("选择段落查看完整内容并添加笔记").apply {
             textSize = 20f
             typeface = Typeface.create("serif", Typeface.NORMAL)
-            setLineSpacing(dp(6).toFloat(), 1.1f)
-            setPadding(dp(18), dp(20), dp(18), dp(20))
+            setTextColor(getColor(R.color.ink))
+            setLineSpacing(dp(7).toFloat(), 1.15f)
+            setPadding(dp(20), dp(24), dp(20), dp(24))
             background = panelBackground()
+            setTextIsSelectable(true)
+            customSelectionActionModeCallback = object : ActionMode.Callback {
+                override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                    menu.add(Menu.NONE, ANNOTATE_SELECTION, Menu.NONE, "添加批注")
+                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                    return true
+                }
+                override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
+                override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                    if (item.itemId != ANNOTATE_SELECTION) return false
+                    val start = Selection.getSelectionStart(selection.text)
+                    val end = Selection.getSelectionEnd(selection.text)
+                    val excerpt = selectedExcerpt(selectedReaderText, start, end)
+                    val document = current
+                    val ordinal = selectedOrdinal
+                    if (excerpt == null || document == null || ordinal == null || openingDocument) {
+                        status.text = "请重新选中正文中的文字"
+                    } else {
+                        annotateSelection(document, ExcerptAnchor(document.fingerprint, ordinal, start, excerpt))
+                    }
+                    mode.finish()
+                    return true
+                }
+                override fun onDestroyActionMode(mode: ActionMode) = Unit
+            }
         }
         readingSection.addView(selection)
-        readingSection.addView(sectionTitle("段落 · 点选继续阅读"))
+        readingSection.addView(label("长按正文选择原文并添加批注；点选下方卡片继续阅读"))
+        readingSection.addView(sectionTitle("继续阅读"))
         val navigation = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         readingSection.addView(navigation)
         navigation.addView(button("上一组") { showPage(page - 1) }, weightedButton())
@@ -164,10 +203,10 @@ class MainActivity : Activity() {
         pages = column(readingSection)
         readingSection.addView(button("查看当前文档目录（最多 30 个标题）") { showOutline() })
         outline = column(readingSection)
-        readingSection.addView(button("将当前段落加入本机待发草稿") { stageSelectedReadingDraft() })
+        readingSection.addView(button("将当前位置加入本机待发草稿") { stageSelectedReadingDraft() })
         readingSection.addView(button("查看当前文档笔记（最近 20 条）") { loadNoteIndex() })
         noteIndex = column(readingSection)
-        readingSection.addView(sectionTitle("当前段落的笔记"))
+        readingSection.addView(sectionTitle("此处的笔记与批注"))
         noteList = column(readingSection)
         noteInput = EditText(this).apply { hint = "写下本地笔记（最多 4000 字）" }
         styleInput(noteInput)
@@ -421,8 +460,8 @@ class MainActivity : Activity() {
             notes = result.second
             selectedNotes = emptyList()
             selectedOrdinal = null
-            title.text = "正在阅读：${document.title}（仅本机）"
-            selection.text = "选择段落查看内容并添加笔记"
+            title.text = document.title
+            selection.text = "选择文章内容，长按文字添加批注"
             noteList.removeAllViews()
             hits.removeAllViews()
             query.text.clear()
@@ -432,7 +471,7 @@ class MainActivity : Activity() {
                 if (target != null) read(blocks[position], target) else select(blocks[position])
             } else blocks.firstOrNull()?.let { select(it) }
             showSection(readingSection)
-            status.text = "已打开；共 ${blocks.size} 段"
+            status.text = "已打开 · 内容仅保存在本机"
         }
     }
 
@@ -443,14 +482,26 @@ class MainActivity : Activity() {
             return
         }
         page = index.coerceIn(0, (blocks.size - 1) / PAGE_SIZE)
-        pageLabel.text = "段落 ${page * PAGE_SIZE + 1}–${minOf((page + 1) * PAGE_SIZE, blocks.size)} / ${blocks.size}"
+        pageLabel.text = "第 ${page + 1} / ${(blocks.size - 1) / PAGE_SIZE + 1} 组"
         pages.removeAllViews()
         blocks.subList(page * PAGE_SIZE, minOf((page + 1) * PAGE_SIZE, blocks.size)).forEach { block ->
-            val preview = listOfNotNull(block.heading, block.text.replace('\n', ' ').take(160)).joinToString(" · ")
-            pages.addView(button("${block.ordinal} · $preview") {
+            val preview = renderReaderText(block.text, current?.markdown == true).body.replace('\n', ' ').trim().take(180)
+            pages.addView(label(preview.ifBlank { block.heading ?: "继续阅读" }).apply {
+                textSize = 16f
+                setTextColor(getColor(R.color.ink))
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                background = panelBackground()
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    setMargins(0, dp(5), 0, dp(5))
+                }
+                isClickable = true
+                isFocusable = true
+                contentDescription = "阅读：$preview"
+                setOnClickListener {
                 read(block)
                 scrollToSelection()
-            }.apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START })
+                }
+            })
         }
     }
 
@@ -465,7 +516,7 @@ class MainActivity : Activity() {
             return
         }
         entries.take(OUTLINE_LIMIT).forEach { entry ->
-            outline.addView(button("段落 ${entry.ordinal} · ${entry.heading?.take(80)}") {
+            outline.addView(button(entry.heading?.take(80) ?: "继续阅读") {
                 if (generation != outlineGeneration || current != document || openingDocument) {
                     status.text = "文档已变化，请重新查看目录"
                     return@button
@@ -480,22 +531,22 @@ class MainActivity : Activity() {
                 showPage(index / PAGE_SIZE)
                 read(blocks[index])
                 scrollToSelection()
-                status.text = "已定位到段落 ${entry.ordinal}"
+                status.text = "已定位到标题"
             })
         }
         if (entries.size > OUTLINE_LIMIT) outline.addView(label("仅显示前 $OUTLINE_LIMIT 个标题"))
     }
 
-    private fun read(block: TextBlock, hit: SearchHit? = null) {
+    private fun read(block: TextBlock, hit: SearchHit? = null, anchor: ExcerptAnchor? = null) {
         val document = current ?: return
-        select(block, hit)
+        select(block, hit, anchor)
         perform({ library.saveReadingPosition(document, block.ordinal) }) { }
     }
 
     private fun stageSelectedReadingDraft() {
         if (openingDocument) { status.text = "正在打开文档，请稍候"; return }
         val document = current ?: run { status.text = "请先打开 TXT / Markdown 文档"; return }
-        val ordinal = selectedOrdinal ?: run { status.text = "请先选择段落"; return }
+        val ordinal = selectedOrdinal ?: run { status.text = "请先选择正文"; return }
         status.text = "正在保存本机草稿…"
         perform({ library.stageReadingDraft(document, ordinal) }) {
             status.text = "已保存本机待绑定草稿；未联网、未发送"
@@ -508,7 +559,7 @@ class MainActivity : Activity() {
             readingDraftQueue.removeAllViews()
             if (drafts.isEmpty()) readingDraftQueue.addView(label("暂无本机草稿"))
             drafts.forEach { draft ->
-                readingDraftQueue.addView(label("${draft.title} · 段落 ${draft.ordinal} · 待绑定（仅本机）"))
+                readingDraftQueue.addView(label("${draft.title} · 待绑定（仅本机）"))
                 readingDraftQueue.addView(button("取消此草稿") {
                     perform({ library.cancelReadingDraft(draft.id) }) { cancelled ->
                         status.text = if (cancelled) "已取消本机草稿" else "草稿已不存在"
@@ -533,11 +584,16 @@ class MainActivity : Activity() {
             if (valid.isEmpty()) noteIndex.addView(label("当前文档没有可定位的笔记"))
             valid.forEach { entry ->
                 val preview = entry.body.replace(Regex("\\s+"), " ").take(80)
-                noteIndex.addView(button("段落 ${entry.ordinal} · $preview") {
+                val quote = anchors.get(entry.id)?.takeIf { anchor ->
+                    val block = blocks.firstOrNull { it.ordinal == entry.ordinal }
+                    block != null && anchor.range(document.fingerprint, entry.ordinal,
+                        renderReaderText(block.text, document.markdown).body) != null
+                }?.excerpt?.replace(Regex("\\s+"), " ")?.take(60)
+                noteIndex.addView(button("${quote?.let { "“$it” · " } ?: ""}$preview") {
                     openNoteEntry(document, entry)
                 })
             }
-            if (valid.size != entries.size) noteIndex.addView(label("已跳过 ${entries.size - valid.size} 条失效段落笔记"))
+            if (valid.size != entries.size) noteIndex.addView(label("已跳过 ${entries.size - valid.size} 条无法定位的笔记"))
             status.text = "本机笔记：显示 ${valid.size} 条（最多 20 条）"
         }
     }
@@ -554,9 +610,9 @@ class MainActivity : Activity() {
                 return@perform
             }
             showPage(index / PAGE_SIZE)
-            read(blocks[index])
+            read(blocks[index], anchor = anchors.get(entry.id))
             scrollToSelection()
-            status.text = "已定位到段落 ${entry.ordinal}"
+            status.text = "已定位到笔记"
         }
     }
 
@@ -565,14 +621,36 @@ class MainActivity : Activity() {
         noteIndex.removeAllViews()
     }
 
-    private fun select(block: TextBlock, hit: SearchHit? = null) {
+    private fun select(block: TextBlock, hit: SearchHit? = null, anchor: ExcerptAnchor? = null) {
         selectedOrdinal = block.ordinal
-        val prefix = "段落 ${block.ordinal}${block.heading?.let { " · $it" } ?: ""}\n"
         val preview = textSelectionPreview(block.text, hit, DISPLAY_LIMIT)
-        selection.text = SpannableString(prefix + preview.body).apply {
+        val rendered = renderReaderText(preview.body, current?.markdown == true)
+        selectedReaderText = rendered.body
+        selection.text = SpannableString(rendered.body).apply {
+            rendered.spans.forEach { span ->
+                if (span.start == span.end) return@forEach
+                val style = when (span.style) {
+                    ReaderStyle.HEADING, ReaderStyle.BOLD -> StyleSpan(Typeface.BOLD)
+                    ReaderStyle.ITALIC, ReaderStyle.QUOTE -> StyleSpan(Typeface.ITALIC)
+                    ReaderStyle.CODE -> TypefaceSpan("monospace")
+                    ReaderStyle.STRIKE -> StrikethroughSpan()
+                    ReaderStyle.LINK -> ForegroundColorSpan(getColor(R.color.accent))
+                    ReaderStyle.LIST -> RelativeSizeSpan(1.02f)
+                }
+                setSpan(style, span.start, span.end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (span.style == ReaderStyle.HEADING) {
+                    setSpan(RelativeSizeSpan(1.2f), span.start, span.end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            }
             if (preview.highlightStart != null && preview.highlightEnd != null) {
-                setSpan(BackgroundColorSpan(getColor(R.color.highlight)), prefix.length + preview.highlightStart,
-                    prefix.length + preview.highlightEnd, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                rendered.sourceRange(preview.highlightStart, preview.highlightEnd)?.let { range ->
+                    setSpan(BackgroundColorSpan(getColor(R.color.highlight)), range.first,
+                        range.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            }
+            anchor?.range(current?.fingerprint.orEmpty(), block.ordinal, rendered.body)?.let { range ->
+                setSpan(BackgroundColorSpan(getColor(R.color.highlight)), range.first,
+                    range.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
         noteList.removeAllViews()
@@ -593,8 +671,19 @@ class MainActivity : Activity() {
 
     private fun renderSelectedNotes(editing: EditableNote? = null) {
         noteList.removeAllViews()
-        if (selectedNotes.isEmpty()) noteList.addView(label("此段落暂无笔记"))
+        if (selectedNotes.isEmpty()) noteList.addView(label("此处暂无笔记"))
         selectedNotes.forEach { note ->
+            val document = current
+            val block = blocks.firstOrNull { it.ordinal == note.ordinal }
+            val anchor = anchors.get(note.id)
+            if (document != null && block != null && anchor?.range(document.fingerprint, note.ordinal,
+                    renderReaderText(block.text, document.markdown).body) != null) {
+                noteList.addView(label("“${anchor.excerpt}”").apply {
+                    setTextColor(getColor(R.color.accent))
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                    background = panelBackground(getColor(R.color.highlight))
+                })
+            }
             noteList.addView(label("• ${note.body}"))
             if (editing?.id == note.id) {
                 val input = EditText(this).apply { setText(note.body); hint = "修改本地笔记（最多 4000 字）" }
@@ -625,7 +714,7 @@ class MainActivity : Activity() {
         val generation = noteGeneration
         AlertDialog.Builder(this)
             .setTitle("删除本地笔记？")
-            .setMessage("段落 ${note.ordinal} · ${note.body.replace(Regex("\\s+"), " ").take(80)}\n\n" +
+            .setMessage("${note.body.replace(Regex("\\s+"), " ").take(80)}\n\n" +
                 "确认删除这条本地笔记？删除后无法撤销；已有导出快照不受影响。")
             .setNegativeButton("取消", null)
             .setPositiveButton("删除笔记") { _, _ ->
@@ -647,6 +736,7 @@ class MainActivity : Activity() {
                     if (current != document) return@perform
                     if (result.first) {
                         notes = result.second
+                        anchors.remove(note.id)
                         invalidateNoteIndex()
                     }
                     if (selectedOrdinal != note.ordinal || generation != noteGeneration) return@perform
@@ -713,7 +803,7 @@ class MainActivity : Activity() {
                 hits.removeAllViews()
                 if (result.hits.isEmpty()) hits.addView(label("扫描范围内没有匹配段落"))
                 result.hits.forEach { item ->
-                    hits.addView(button("${item.document.title} · ${item.hit.ordinal} · ${item.hit.excerpt}") {
+                    hits.addView(button("${item.document.title} · ${item.hit.excerpt}") {
                         open(item.document, item.hit)
                     })
                 }
@@ -730,7 +820,7 @@ class MainActivity : Activity() {
             hits.removeAllViews()
             if (results.isEmpty()) hits.addView(label("没有匹配段落"))
             results.forEach { hit ->
-                hits.addView(button("${hit.ordinal} · ${hit.excerpt}") {
+                hits.addView(button(hit.excerpt) {
                     val index = blocks.indexOfFirst { it.ordinal == hit.ordinal }
                     if (index >= 0) {
                         showPage(index / PAGE_SIZE)
@@ -744,25 +834,61 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun saveNote() {
-        val document = current ?: run { status.text = "请先打开文档"; return }
-        val ordinal = selectedOrdinal ?: run { status.text = "请先选择段落"; return }
-        val body = noteInput.text.toString().trim()
-        if (body.isEmpty() || body.length > 4000) { status.text = "笔记须为 1–4000 字"; return }
+    private fun annotateSelection(document: LocalDocument, anchor: ExcerptAnchor) {
+        val input = EditText(this).apply {
+            hint = "写下对这段原文的批注（最多 4000 字）"
+            minLines = 3
+        }
+        styleInput(input)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("为选中的原文添加批注")
+            .setMessage("“${anchor.excerpt}”")
+            .setView(input)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存到本机", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (current != document || selectedOrdinal != anchor.ordinal ||
+                    anchor.range(document.fingerprint, anchor.ordinal, selectedReaderText) == null) {
+                    status.text = "文档或选区已变化，请重新选择原文"
+                    dialog.dismiss()
+                    return@setOnClickListener
+                }
+                val save = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                if (saveNote(anchor, input.text.toString()) { success ->
+                        if (success) dialog.dismiss() else save.isEnabled = true
+                    }) save.isEnabled = false
+            }
+        }
+        dialog.show()
+    }
+
+    private fun saveNote(anchor: ExcerptAnchor? = null, draft: String = noteInput.text.toString(),
+        onComplete: (Boolean) -> Unit = {}): Boolean {
+        val document = current ?: run { status.text = "请先打开文档"; return false }
+        val ordinal = selectedOrdinal ?: run { status.text = "请先选择正文"; return false }
+        val body = draft.trim()
+        if (body.isEmpty() || body.length > 4000) { status.text = "笔记须为 1–4000 字"; return false }
         status.text = "正在保存笔记…"
         perform({
+            val previousIds = if (anchor == null) emptySet() else library.editableNotes(document, ordinal).map { it.id }.toSet()
             library.addNote(document, ordinal, body)
-            library.notes(document)
-        }) { saved ->
+            val newNote = if (anchor == null) null else library.editableNotes(document, ordinal).singleOrNull { it.id !in previousIds }
+            val anchored = anchor == null || (newNote != null && anchors.put(newNote.id, anchor))
+            library.notes(document) to anchored
+        }, onFailure = { onComplete(false) }) { (saved, anchored) ->
+            onComplete(true)
             if (current?.id != document.id) return@perform
             notes = saved
             invalidateNoteIndex()
             if (selectedOrdinal == ordinal) {
-                noteInput.text.clear()
+                if (anchor == null) noteInput.text.clear()
                 blocks.firstOrNull { it.ordinal == ordinal }?.let { select(it) }
             }
-            status.text = "笔记已保存到本机"
+            status.text = if (anchored) "笔记已保存到本机" else "笔记已保存，但原文引用未能保存"
         }
+        return true
     }
 
     private fun <T> perform(work: () -> T, onFailure: (() -> Unit)? = null, done: (T) -> Unit) {
@@ -883,6 +1009,7 @@ class MainActivity : Activity() {
         private const val PAGE_SIZE = 20
         private const val DISPLAY_LIMIT = 12_000
         private const val OUTLINE_LIMIT = 30
+        private const val ANNOTATE_SELECTION = 101
     }
 }
 
