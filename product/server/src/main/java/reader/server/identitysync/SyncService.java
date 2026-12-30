@@ -3,6 +3,8 @@ package reader.server.identitysync;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -83,26 +85,78 @@ public class SyncService {
                 results.add(parse(prior.getFirst().result(), SyncContract.OperationResult.class));
                 continue;
             }
-            var existing = jdbc.query("SELECT revision FROM identity_sync.sync_state WHERE account_id=? AND entity_type=? AND entity_id=?",
-                    (rs, row) -> rs.getLong(1), account, operation.entityType(), operation.entityId());
-            long entityRevision = existing.isEmpty() ? 0 : existing.getFirst();
-            if (entityRevision != operation.baseRevision()) throw new SyncFailure("REVISION_CONFLICT", HttpStatus.CONFLICT);
+            var existing = jdbc.query("SELECT revision, payload::text, deleted FROM identity_sync.sync_state " +
+                            "WHERE account_id=? AND entity_type=? AND entity_id=?",
+                    (rs, row) -> new EntityState(rs.getLong(1), parse(rs.getString(2), JsonNode.class), rs.getBoolean(3)),
+                    account, operation.entityType(), operation.entityId());
+            EntityState state = existing.isEmpty() ? null : existing.getFirst();
+            long entityRevision = state == null ? 0 : state.revision();
+            boolean v2Upsert = operation.entityType().equals("SHORT_NOTE")
+                    && operation.payloadSchemaVersion() == 2 && operation.operationType().equals("UPSERT");
+            if (operation.entityType().equals("SHORT_NOTE") && state != null) {
+                if (operation.payloadSchemaVersion() == 1 && state.payload().has("anchorProfile") && !state.deleted())
+                    throw new SyncFailure("PAYLOAD_NOT_ALLOWED", HttpStatus.BAD_REQUEST);
+                if (operation.operationType().equals("UPSERT") && state.deleted()) {
+                    if (operation.baseRevision() != entityRevision)
+                        throw new SyncFailure("REVISION_CONFLICT", HttpStatus.CONFLICT);
+                    throw new SyncFailure("PAYLOAD_NOT_ALLOWED", HttpStatus.BAD_REQUEST);
+                }
+                if (v2Upsert) {
+                    if (!state.payload().has("anchorProfile")
+                            || !state.payload().get("documentVersionHash").equals(payload.get("documentVersionHash"))
+                            || !state.payload().get("anchorProfile").equals(payload.get("anchorProfile"))
+                            || !state.payload().get("anchorOrdinal").equals(payload.get("anchorOrdinal")))
+                        throw new SyncFailure("PAYLOAD_NOT_ALLOWED", HttpStatus.BAD_REQUEST);
+                }
+            }
+            boolean conflict = v2Upsert && state != null && !state.deleted()
+                    && operation.baseRevision() < entityRevision;
+            if (conflict) {
+                var baseline = jdbc.query("SELECT payload::text, deleted FROM identity_sync.account_change_log " +
+                                "WHERE account_id=? AND revision=? AND entity_type=? AND entity_id=?",
+                        (rs, row) -> new Baseline(parse(rs.getString(1), JsonNode.class), rs.getBoolean(2)),
+                        account, operation.baseRevision(), operation.entityType(), operation.entityId());
+                if (operation.baseRevision() == 0 || baseline.isEmpty() || baseline.getFirst().deleted()
+                        || !baseline.getFirst().payload().has("anchorProfile")
+                        || !baseline.getFirst().payload().get("documentVersionHash").equals(payload.get("documentVersionHash"))
+                        || !baseline.getFirst().payload().get("anchorProfile").equals(payload.get("anchorProfile"))
+                        || !baseline.getFirst().payload().get("anchorOrdinal").equals(payload.get("anchorOrdinal")))
+                    throw new SyncFailure("REVISION_CONFLICT", HttpStatus.CONFLICT);
+            }
+            if (entityRevision != operation.baseRevision() && !conflict)
+                throw new SyncFailure("REVISION_CONFLICT", HttpStatus.CONFLICT);
+            String targetType = conflict ? "SHORT_NOTE_CONFLICT" : operation.entityType();
+            UUID targetId = conflict ? operation.operationId() : operation.entityId();
+            if (conflict) {
+                if (targetId.equals(operation.entityId()) || !jdbc.query("SELECT 1 FROM identity_sync.sync_state " +
+                        "WHERE account_id=? AND entity_type=? AND entity_id=?", (rs, row) -> 1,
+                        account, targetType, targetId).isEmpty())
+                    throw new SyncFailure("OPERATION_ID_REUSED", HttpStatus.CONFLICT);
+                ObjectNode conflictPayload = ((ObjectNode) payload).deepCopy();
+                conflictPayload.put("originalNoteId", operation.entityId().toString());
+                conflictPayload.put("baseRevision", operation.baseRevision());
+                conflictPayload.put("sourceDeviceId", device.toString());
+                conflictPayload.put("clientCreatedAt", operation.clientCreatedAt().toString());
+                conflictPayload.put("createdAt", Instant.now().toString());
+                payload = conflictPayload;
+            }
             revision++;
             boolean deleted = operation.operationType().equals("DELETE");
             jdbc.update("INSERT INTO identity_sync.sync_state VALUES (?, ?, ?, ?, ?::jsonb, ?) " +
                     "ON CONFLICT (account_id, entity_type, entity_id) DO UPDATE SET revision=EXCLUDED.revision, payload=EXCLUDED.payload, deleted=EXCLUDED.deleted",
-                    account, operation.entityType(), operation.entityId(), revision, json(payload), deleted);
+                    account, targetType, targetId, revision, json(payload), deleted);
             jdbc.update("INSERT INTO identity_sync.account_change_log VALUES (?, ?, ?, ?, ?::jsonb, ?)",
-                    account, revision, operation.entityType(), operation.entityId(), json(payload), deleted);
+                    account, revision, targetType, targetId, json(payload), deleted);
             if (deleted) {
                 jdbc.update("INSERT INTO identity_sync.tombstone VALUES (?, ?, ?, ?) " +
                         "ON CONFLICT (account_id, entity_type, entity_id) DO UPDATE SET revision=EXCLUDED.revision",
                         account, operation.entityType(), operation.entityId(), revision);
             } else {
                 jdbc.update("DELETE FROM identity_sync.tombstone WHERE account_id=? AND entity_type=? AND entity_id=?",
-                        account, operation.entityType(), operation.entityId());
+                        account, targetType, targetId);
             }
-            var result = new SyncContract.OperationResult(operation.operationId(), revision);
+            var result = conflict ? new SyncContract.OperationResult(operation.operationId(), revision, targetType, targetId)
+                    : new SyncContract.OperationResult(operation.operationId(), revision);
             results.add(result);
             jdbc.update("INSERT INTO identity_sync.idempotency_result VALUES (?, ?, ?, ?::jsonb)",
                     account, operation.operationId(), operationHash, json(result));
@@ -158,5 +212,7 @@ public class SyncService {
     }
 
     private record AccountState(long epoch, long revision) {}
+    private record EntityState(long revision, JsonNode payload, boolean deleted) {}
+    private record Baseline(JsonNode payload, boolean deleted) {}
     private record Stored(String fingerprint, String result) {}
 }

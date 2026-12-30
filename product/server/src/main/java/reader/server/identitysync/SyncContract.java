@@ -1,6 +1,7 @@
 package reader.server.identitysync;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.time.Instant;
 import java.util.List;
@@ -23,7 +24,12 @@ public final class SyncContract {
                             JsonNode payload, Instant clientCreatedAt) {}
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Push(UUID deviceId, Long syncEpoch, Long baseRevision, List<Operation> operations) {}
-    public record OperationResult(UUID operationId, long revision) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record OperationResult(UUID operationId, long revision, String targetEntityType, UUID targetEntityId) {
+        public OperationResult(UUID operationId, long revision) {
+            this(operationId, revision, null, null);
+        }
+    }
     public record PushResult(List<OperationResult> operationResults, long confirmedRevision, String nextCursor) {}
     public record Change(long revision, String entityType, UUID entityId, JsonNode payload, boolean deleted) {}
     public record ChangeBatch(List<Change> changes, String nextCursor, long serverRevision, long syncEpoch) {}
