@@ -86,7 +86,9 @@ class LocalLibrary(database: Path, private val clock: Clock = Clock.systemUTC())
         Unit
     }
 
-    fun processNext(): Boolean {
+    fun processNext(): Boolean = processNext(TesseractOcr.fromEnvironment())
+
+    internal fun processNext(ocr: OcrEngine): Boolean {
         val now = clock.millis()
         val owner = UUID.randomUUID().toString()
         val task = storage.write { db ->
@@ -103,7 +105,7 @@ class LocalLibrary(database: Path, private val clock: Clock = Clock.systemUTC())
                 Format.valueOf(getString(1)) to getBytes(2)
             }.single()
         }
-        val parsed = try { LocalParser.parse(input.first, input.second) } catch (failure: ParseFailure) {
+        val parsed = try { LocalParser.parse(input.first, input.second, ocr) } catch (failure: ParseFailure) {
             finish(task, owner, failure.code, null)
             return true
         }
