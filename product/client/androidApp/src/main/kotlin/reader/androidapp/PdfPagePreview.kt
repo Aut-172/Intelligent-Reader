@@ -80,6 +80,21 @@ internal class PdfPagePreview(private val context: Context) {
         return PdfPreviewText(text, reply.data.getBoolean("truncated"))
     }
 
+    internal fun indexPage(uri: Uri, index: Int): PdfIndexPage {
+        if (Build.VERSION.SDK_INT < 35) throw PdfPreviewFailure("本机索引文字仅支持 Android 15（API 35）及以上")
+        if (index !in 0 until MAX_PAGES) throw PdfPreviewFailure("页码超出范围")
+        val reply = request(uri, index, PdfRenderService.INDEX_PAGE)
+        val data = reply.data
+        if (data.keySet() != setOf("index", "count", "text", "truncated")) {
+            throw PdfPreviewFailure("隔离索引文字结果无效")
+        }
+        val pageIndex = data.get("index") as? Int ?: throw PdfPreviewFailure("隔离索引文字结果无效")
+        val pageCount = data.get("count") as? Int ?: throw PdfPreviewFailure("隔离索引文字结果无效")
+        val text = data.get("text") as? String ?: throw PdfPreviewFailure("隔离索引文字结果无效")
+        val truncated = data.get("truncated") as? Boolean ?: throw PdfPreviewFailure("隔离索引文字结果无效")
+        return validatePdfIndexPage(index, pageIndex, pageCount, text, truncated)
+    }
+
     fun locate(uri: Uri, index: Int, query: String, pageWidth: Int, pageHeight: Int): PdfLocationMatches {
         if (Build.VERSION.SDK_INT < 35) throw PdfPreviewFailure("本机页内定位仅支持 Android 15（API 35）及以上")
         validatePdfLocationQuery(query)

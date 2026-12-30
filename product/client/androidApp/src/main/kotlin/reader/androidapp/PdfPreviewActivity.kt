@@ -8,6 +8,7 @@ import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -22,6 +23,7 @@ import java.util.concurrent.Executors
 
 class PdfPreviewActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
+    private val indexWorker = Executors.newSingleThreadExecutor()
     private lateinit var message: TextView
     private lateinit var image: PdfLocationImageView
     private lateinit var scroll: ScrollView
@@ -44,6 +46,12 @@ class PdfPreviewActivity : Activity() {
     private lateinit var choose: Button
     private lateinit var importButton: Button
     private lateinit var savedList: LinearLayout
+    private lateinit var indexBuild: Button
+    private lateinit var indexDisable: Button
+    private lateinit var indexQuery: EditText
+    private lateinit var indexSearch: Button
+    private lateinit var indexStatus: TextView
+    private lateinit var indexResults: LinearLayout
     private lateinit var store: TrustedPdfStore
     private var selected: Uri? = null
     private var savedId: String? = null
@@ -64,6 +72,9 @@ class PdfPreviewActivity : Activity() {
     private var searchGeneration = 0
     private var searching = false
     private var pendingSearchPage: Int? = null
+    @Volatile private var indexGeneration = 0
+    private var indexing = false
+    private var indexSearching = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -180,6 +191,34 @@ class PdfPreviewActivity : Activity() {
         content.addView(searchStatus)
         searchResults = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(searchResults)
+        content.addView(TextView(this).apply { text = "私有副本文字索引（仅按需，不 OCR；每页最多索引前 16384 字符）" })
+        indexBuild = Button(this).apply {
+            text = "建立或重建私有索引"
+            setOnClickListener { buildIndex() }
+        }
+        content.addView(indexBuild)
+        indexDisable = Button(this).apply {
+            text = "停用并删除索引"
+            setOnClickListener { disableIndex() }
+        }
+        content.addView(indexDisable)
+        val indexRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        indexQuery = EditText(this).apply {
+            hint = "查找已索引文字"
+            setSingleLine(true)
+            filters = arrayOf(android.text.InputFilter.LengthFilter(PdfTextIndex.MAX_QUERY_CHARS))
+        }
+        indexRow.addView(indexQuery, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        indexSearch = Button(this).apply {
+            text = "查找索引"
+            setOnClickListener { searchIndex() }
+        }
+        indexRow.addView(indexSearch)
+        content.addView(indexRow)
+        indexStatus = TextView(this).apply { text = "仅导入后的私有 PDF 可按需建立索引" }
+        content.addView(indexStatus)
+        indexResults = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(indexResults)
         image = PdfLocationImageView(this).apply { adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER }
         content.addView(image, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         scroll = ScrollView(this).apply { addView(content) }
@@ -208,6 +247,7 @@ class PdfPreviewActivity : Activity() {
                         message.text = "私有副本不可读；未打开"
                         refreshSaved()
                     } else {
+                        resetIndexUi()
                         clearSearch()
                         savedId = id
                         selected = uri
@@ -223,6 +263,8 @@ class PdfPreviewActivity : Activity() {
                 setOnClickListener {
                     if (importing) return@setOnClickListener
                     if (store.remove(id)) {
+                        if (savedId == id) resetIndexUi()
+                        indexWorker.execute { PdfTextIndex(applicationContext).use { it.delete(id) } }
                         if (savedId == id) {
                             clearSearch()
                             savedId = null
@@ -263,6 +305,7 @@ class PdfPreviewActivity : Activity() {
                         ?: "PDF 复制或校验失败；未添加到私有列表"
                     updateNavigation()
                 } else {
+                    resetIndexUi()
                     clearSearch()
                     savedId = id
                     selected = store.open(id)
@@ -304,6 +347,7 @@ class PdfPreviewActivity : Activity() {
             return
         }
         selected = uri
+        resetIndexUi()
         clearSearch()
         savedId = null
         page = 0
@@ -456,6 +500,152 @@ class PdfPreviewActivity : Activity() {
         searchResults.removeAllViews()
     }
 
+    private fun resetIndexUi() {
+        indexGeneration++
+        indexing = false
+        indexSearching = false
+        indexResults.removeAllViews()
+        indexStatus.text = "仅导入后的私有 PDF 可按需建立索引"
+        updateNavigation()
+    }
+
+    private fun buildIndex() {
+        val id = savedId ?: return
+        val uri = store.open(id) ?: return
+        if (Build.VERSION.SDK_INT < 35 || indexing || indexSearching || importing || pageCount == 0 || selected != uri) return
+        val count = pageCount
+        val request = ++indexGeneration
+        indexing = true
+        indexResults.removeAllViews()
+        indexStatus.text = "正在为私有副本建立本机索引；可点击停用取消…"
+        updateNavigation()
+        indexWorker.execute {
+            val cancelled = { request != indexGeneration || Thread.currentThread().isInterrupted }
+            val result = runCatching {
+                val sha256 = pdfIndexPrivateSha256(uri, cancelled)
+                val started = SystemClock.elapsedRealtime()
+                val extractor = PdfIndexExtraction(applicationContext)
+                val pages = sequence {
+                    for (index in 0 until count) {
+                        if (cancelled() || SystemClock.elapsedRealtime() - started > MAX_INDEX_BUILD_MILLIS) {
+                            throw PdfPreviewFailure("索引已取消或超过限时；未发布不完整索引")
+                        }
+                        val extracted = extractor.extractPage(uri, index)
+                        if (extracted.pageCount != count || extracted.pageIndex != index) {
+                            throw PdfPreviewFailure("PDF 页数已改变；未发布索引")
+                        }
+                        yield(extracted.text)
+                        if ((index + 1) % 10 == 0 || index + 1 == count) runOnUiThread {
+                            if (!isDestroyed && request == indexGeneration && savedId == id) {
+                                indexStatus.text = "正在索引 ${index + 1} / $count 页…"
+                            }
+                        }
+                    }
+                    if (store.open(id) != uri || pdfIndexPrivateSha256(uri, cancelled) != sha256) {
+                        throw PdfPreviewFailure("PDF 内容已改变；未发布旧版本索引")
+                    }
+                }
+                PdfTextIndex(applicationContext).use { index ->
+                    val published = index.replace(id, sha256, count, pages, cancelled)
+                    if (published && (store.open(id) != uri || pdfIndexPrivateSha256(uri, cancelled) != sha256)) {
+                        index.delete(id)
+                        throw PdfPreviewFailure("PDF 内容已改变；旧版本索引已删除")
+                    }
+                    published
+                }
+            }
+            runOnUiThread {
+                if (isDestroyed || request != indexGeneration || savedId != id || selected != uri) return@runOnUiThread
+                indexing = false
+                indexStatus.text = when {
+                    result.getOrNull() == true -> "已建立 $count 页私有索引；仅包含原生文字，不 OCR"
+                    result.getOrNull() == false -> "索引已取消；未发布不完整索引"
+                    else -> (result.exceptionOrNull() as? PdfPreviewFailure)?.message ?: "索引建立失败；预览不受影响"
+                }
+                updateNavigation()
+            }
+        }
+    }
+
+    private fun disableIndex() {
+        val id = savedId ?: return
+        indexGeneration++
+        indexing = false
+        indexSearching = false
+        indexResults.removeAllViews()
+        indexStatus.text = "正在停用并删除私有索引…"
+        updateNavigation()
+        val request = indexGeneration
+        indexWorker.execute {
+            val result = runCatching { PdfTextIndex(applicationContext).use { it.delete(id) } }
+            runOnUiThread {
+                if (isDestroyed || request != indexGeneration || savedId != id) return@runOnUiThread
+                indexStatus.text = if (result.isSuccess) "索引已停用并删除；PDF 副本保留" else "索引删除失败；请重试"
+            }
+        }
+    }
+
+    private fun searchIndex() {
+        val id = savedId ?: return
+        val uri = store.open(id) ?: return
+        if (Build.VERSION.SDK_INT < 35 || indexing || indexSearching || importing || pageCount == 0 || selected != uri) return
+        val query = indexQuery.text.toString().trim()
+        if (query.isBlank() || query.length > PdfTextIndex.MAX_QUERY_CHARS || query.any { Character.isISOControl(it) }) {
+            indexStatus.text = "请输入 1–${PdfTextIndex.MAX_QUERY_CHARS} 字符的原生文字"
+            return
+        }
+        val request = ++indexGeneration
+        indexSearching = true
+        indexResults.removeAllViews()
+        indexStatus.text = "正在查找当前私有副本的精确版本…"
+        updateNavigation()
+        indexWorker.execute {
+            val cancelled = { request != indexGeneration || Thread.currentThread().isInterrupted }
+            val result = runCatching {
+                val sha256 = pdfIndexPrivateSha256(uri, cancelled)
+                val hits = PdfTextIndex(applicationContext).use { it.search(id, sha256, query, MAX_INDEX_UI_HITS) }
+                if (store.open(id) != uri || pdfIndexPrivateSha256(uri, cancelled) != sha256) {
+                    throw PdfPreviewFailure("PDF 内容已改变；请重建索引")
+                }
+                sha256 to hits
+            }
+            runOnUiThread {
+                if (isDestroyed || request != indexGeneration || savedId != id || selected != uri) return@runOnUiThread
+                indexSearching = false
+                val found = result.getOrNull()
+                indexStatus.text = when {
+                    found != null -> "命中 ${found.second.size} 页${if (found.second.size == MAX_INDEX_UI_HITS) "（最多显示 $MAX_INDEX_UI_HITS 页）" else ""}；无命中也可能尚未建立索引"
+                    else -> (result.exceptionOrNull() as? PdfPreviewFailure)?.message ?: "索引查找失败；请重试"
+                }
+                if (found != null && indexQuery.text.toString().trim() == query) {
+                    found.second.filter { it.pageIndex in 0 until pageCount }.forEach { hit ->
+                        indexResults.addView(Button(this).apply {
+                            text = "第 ${hit.pageIndex + 1} 页 · ${hit.snippet}"
+                            setOnClickListener { openIndexedHit(id, uri, found.first, hit.pageIndex) }
+                        })
+                    }
+                }
+                updateNavigation()
+            }
+        }
+    }
+
+    private fun openIndexedHit(id: String, uri: Uri, sha256: String, index: Int) {
+        if (!isNavigationAvailable() || savedId != id || selected != uri || index !in 0 until pageCount) return
+        val request = indexGeneration
+        indexWorker.execute {
+            val current = runCatching { store.open(id) == uri && pdfIndexPrivateSha256(uri) == sha256 }.getOrDefault(false)
+            runOnUiThread {
+                if (isDestroyed || request != indexGeneration || savedId != id || selected != uri) return@runOnUiThread
+                if (current && isNavigationAvailable()) show(index)
+                else {
+                    indexResults.removeAllViews()
+                    indexStatus.text = "PDF 内容已改变；请重建索引"
+                }
+            }
+        }
+    }
+
     private fun showLocation() {
         val bounds = locationMatches[locationIndex]
         image.showLocation(bounds)
@@ -560,6 +750,11 @@ class PdfPreviewActivity : Activity() {
         previousLocation.isEnabled = !locating && isNavigationAvailable() && bitmap != null && locationMatches.isNotEmpty()
         locationInput.isEnabled = Build.VERSION.SDK_INT >= 35 && !importing && requestedPage == null && bitmap != null
         bookmarkButton.isEnabled = savedId != null && isNavigationAvailable() && bitmap != null
+        val indexAvailable = Build.VERSION.SDK_INT >= 35 && !importing && savedId != null && selected != null && pageCount > 0
+        indexBuild.isEnabled = indexAvailable && !indexing && !indexSearching
+        indexDisable.isEnabled = savedId != null && !importing
+        indexQuery.isEnabled = indexAvailable && !indexing && !indexSearching
+        indexSearch.isEnabled = indexAvailable && !indexing && !indexSearching
         refreshBookmarks()
     }
 
@@ -602,13 +797,17 @@ class PdfPreviewActivity : Activity() {
     override fun onDestroy() {
         generation++
         searchGeneration++
+        indexGeneration++
         worker.shutdownNow()
+        indexWorker.shutdown()
         clearImage()
         super.onDestroy()
     }
 
     companion object {
         private const val PICK_PDF = 1
+        private const val MAX_INDEX_UI_HITS = 20
+        private const val MAX_INDEX_BUILD_MILLIS = 120_000L
     }
 }
 
